@@ -88,11 +88,19 @@ class OllamaClient:
         except ValueError:
             raise OllamaError("Resposta Ollama inválida") from None
 
-    def chat(self, messages: list[dict], *, model: str | None = None, format=None, temperature: float = 0.2) -> str:
+    def chat(self, messages: list[dict], *, model: str | None = None, format=None,
+             temperature: float = 0.2, max_tokens: int | None = None) -> str:
         model = model or os.getenv("OLLAMA_CHAT_MODEL", "qwen3:4b-instruct-2507-q4_K_M")
+        max_tokens = max_tokens if max_tokens is not None else int(
+            os.getenv("OLLAMA_MAX_OUTPUT_TOKENS", "512")
+        )
+        if not 32 <= max_tokens <= 4096:
+            raise ValueError("OLLAMA_MAX_OUTPUT_TOKENS fora do intervalo")
         payload = {"model": model, "messages": messages, "stream": False,
                    "keep_alive": os.getenv("OLLAMA_KEEP_ALIVE", "0"),
-                   "options": {"temperature": temperature, "num_ctx": int(os.getenv("OLLAMA_NUM_CTX", "4096"))}}
+                   "options": {"temperature": temperature,
+                               "num_ctx": int(os.getenv("OLLAMA_NUM_CTX", "4096")),
+                               "num_predict": max_tokens}}
         if format is not None:
             payload["format"] = format
         result = self._request("/api/chat", payload, "OLLAMA_CHAT_TIMEOUT")

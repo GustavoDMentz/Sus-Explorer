@@ -9,6 +9,7 @@ from typing import Any
 from .ollama import OllamaClient
 from .operational_logging import redact
 from .schemas import QueryPlan
+from .planner_coverage import require_covered_plan
 
 
 PLANNER = """
@@ -95,6 +96,11 @@ ANÁLISE TEMPORAL DERIVADA:
   "está acelerando?" sem período exige esclarecimento; nunca escolha meses recentes.
 - UF é obrigatória, mesmo se município foi citado. Não deduza UF por geografia.
 - Vacina textual explícita usa vaccine_text; não invente vaccine_code.
+- INTEGRIDADE SEMÂNTICA: cada restrição explícita (período, local, vacina,
+  sexo, idade, dose, fabricante, agrupamento ou comparação) deve estar
+  representada por campo suportado no plano. Nunca descarte um filtro para
+  retornar uma contagem mais ampla. Se o contrato não representar a intenção,
+  responda `needs_clarification` e diga qual dimensão precisa ser esclarecida.
 - Sem ordem identificável, período ou UF, peça esclarecimento com missing.
 - Somente doses/registros mensais; cobertura, taxas populacionais, granularidade
   diária/anual, smoothing e anomalias não são suportados nesta operação.
@@ -156,7 +162,7 @@ RESULTADOS TEMPORAIS:
 """
 
 
-PLANNER_MAX_OUTPUT_TOKENS = 8192
+PLANNER_MAX_OUTPUT_TOKENS = 512
 PLANNER_MAX_RESPONSE_BYTES = 16384
 
 
@@ -265,7 +271,7 @@ class OllamaAnalyst:
             deterministic = deterministic_plan(q)
             if deterministic is not None:
                 self.last_planner_source = "regex"
-                return deterministic
+                return require_covered_plan(q, deterministic)
         # A single JSON-mode retry escapes a failing constrained decoder/SDK
         # parse. It receives only the same question and public plan contract,
         # never generated garbage, query results or source data.
@@ -274,6 +280,7 @@ class OllamaAnalyst:
                 plan = apply_whole_year_interval(q, self._plan_attempt(q, structured=structured))
                 # Always applied: a city/UF contradiction must ask, not guess.
                 plan = guard_explicit_geography(q, plan)
+                plan = require_covered_plan(q, plan)
                 self.last_planner_source = "ollama"
                 return plan
             except PlannerResponseError:
@@ -287,7 +294,8 @@ class OllamaAnalyst:
         try:
             output = self.client.chat(
                 [{"role": "system", "content": PLANNER}, {"role": "user", "content": prompt}],
-                model=self.model, format=schema if structured else "json", temperature=0)
+                model=self.model, format=schema if structured else "json", temperature=0,
+                max_tokens=PLANNER_MAX_OUTPUT_TOKENS)
             if len(output.encode("utf-8")) > PLANNER_MAX_RESPONSE_BYTES:
                 raise PlannerResponseError()
             return QueryPlan.model_validate_json(output)
@@ -318,4 +326,4 @@ class OllamaAnalyst:
         return self.client.chat(
             [{"role": "system", "content": ANSWER},
              {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
-            model=self.model, temperature=0.1)
+            model=self.model, temperature=0.1, max_tokens=512)

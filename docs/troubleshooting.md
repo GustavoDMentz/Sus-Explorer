@@ -6,6 +6,14 @@ Comece com:
 python -m sus_explorer.diagnose
 ```
 
+## A consulta informa que não há dados completos
+
+O PostgreSQL só responde competências cuja ingestão terminou como `SUCCESS` e
+cuja contagem foi reconciliada. Esta mensagem não representa zero doses nem é
+resolvida aumentando timeout ou recriando o volume. Confira a aba
+**Disponibilidade dos dados** e faça a importação incremental explícita da
+competência necessária conforme `docs/data-migration.md`.
+
 ## `.env` ausente
 
 Copie `.env.example`, preencha senhas reais e mantenha o arquivo fora do Git. O Compose recusa inicialização sem as cinco senhas exigidas.

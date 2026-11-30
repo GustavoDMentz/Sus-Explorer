@@ -6,7 +6,7 @@ Use `.env.example` como contrato. `.env` é ignorado pelo Git.
 
 | Grupo | Variáveis principais | Regra |
 | --- | --- | --- |
-| Ollama | `OLLAMA_BASE_URL`, `OLLAMA_CHAT_MODEL`, `OLLAMA_EMBEDDING_MODEL`, timeouts | Endpoint remoto exige opt-in e HTTPS |
+| Ollama | `OLLAMA_BASE_URL`, `OLLAMA_CHAT_MODEL`, `OLLAMA_EMBEDDING_MODEL`, timeouts, `OLLAMA_MAX_OUTPUT_TOKENS` | O limite de saída padrão é 512 tokens; endpoint remoto exige opt-in e HTTPS |
 | RAG | `RAG_EMBEDDING_DIM`, `RAG_TOP_K`, `RAG_MIN_SIMILARITY`, limites de chunk/contexto | Dimensão deve corresponder ao índice |
 | PostgreSQL | host, porta, banco, schema, SSL e timeouts | Serviço remoto exige TLS `require` ou mais forte |
 | Papéis | credenciais `MIGRATOR`, `INGEST`, `HISTORY`, `READER` | Ative `POSTGRES_REQUIRE_PROFILES=1` após configurar todos |

@@ -15,6 +15,32 @@ def test_count_whole_year():
     assert (plan.operation, plan.year, plan.month) == ("count", 2025, None)
 
 
+def test_count_accepts_full_official_uf_name_without_model_call():
+    plan = deterministic_plan(
+        "Quantas doses de vacinas foram aplicadas no Rio Grande do Sul em 2024?"
+    )
+    assert plan is not None
+    assert (plan.operation, plan.uf, plan.year, plan.month) == ("count", "RS", 2024, None)
+
+
+def test_long_uf_name_does_not_match_a_different_state_prefix():
+    plan = deterministic_plan("Quantas doses foram aplicadas no Mato Grosso do Sul em 2024?")
+    assert plan is not None
+    assert plan.uf == "MS"
+
+
+def test_fast_path_requires_an_entire_annual_or_monthly_utterance():
+    assert deterministic_plan(
+        "Quantas doses de vacinas foram aplicadas no Rio Grande do Sul em maio de 2024?"
+    ) is None
+    assert deterministic_plan(
+        "Quantas doses de vacinas foram aplicadas no Rio Grande do Sul em 2024 para mulheres?"
+    ) is None
+    assert deterministic_plan(
+        "Quantas doses de vacinas foram aplicadas no Rio Grande do Sul em 2024 e 2025?"
+    ) is None
+
+
 def test_temporal_order():
     for expression, order in (
         ("Qual foi a variação mensal das doses", 1),

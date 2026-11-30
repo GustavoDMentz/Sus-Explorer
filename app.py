@@ -134,9 +134,16 @@ with explorer_tab:
         st.error(st.session_state.query_error)
 
     if payload := st.session_state.get('query_result'):
-        if os.getenv('SUS_EXPLORER_PROFILE') == '1' and payload.get('profiling'):
-            with st.expander('Diagnóstico local de desempenho (segundos)', expanded=True):
+        if payload.get('profiling'):
+            with st.expander('Diagnóstico local de desempenho', expanded=False):
                 st.json(payload['profiling'])
+        if payload.get('failure'):
+            failure = payload['failure']
+            st.error(failure.get('message', 'A consulta não pôde ser concluída.'))
+            st.caption('Diagnóstico: ' + failure.get('code', 'QUERY_FAILED') +
+                       ' · etapa: ' + failure.get('stage', 'unknown'))
+        elif payload.get('needs_clarification'):
+            pass
         if payload.get('rag_diagnostics'):
             with st.expander('Diagnóstico da recuperação documental', expanded=False):
                 st.json(payload['rag_diagnostics'])
@@ -147,7 +154,7 @@ with explorer_tab:
             st.warning(strip_remote_images(payload.get('clarification_question') or 'Informe os parâmetros ausentes.'))
             with st.expander('Plano parcial'):
                 st.json(payload.get('plan', {}))
-        else:
+        elif payload.get('result'):
             if payload.get('history_status') == 'unavailable':
                 st.warning('A consulta foi concluída, mas o histórico PostgreSQL não pôde ser gravado.')
             vh = payload.get('version_history') or {}

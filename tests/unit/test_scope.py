@@ -20,6 +20,21 @@ def test_dose_event_question_stays_in_scope():
     assert unsupported_scope("Quantas doses foram registradas no RS em maio de 2026?") is None
 
 
+def test_predictions_adverse_events_and_causality_are_rejected_before_planning():
+    assert unsupported_scope("Quantas vacinas serão aplicadas em Porto Alegre em 2030?") == "previsões futuras"
+    assert unsupported_scope("Quantas pessoas morreram em decorrência das vacinas?") == "óbitos ou eventos adversos"
+    assert unsupported_scope("A queda foi causada por movimentos antivacina?") == "causalidade"
+
+
+@pytest.mark.parametrize("question", [
+    "Quantas vacinas serão aplicadas em Porto Alegre em 2030?",
+    "Quantas vacinas serao aplicadas em Porto Alegre em 2030?",
+    "Qual a previsão de aplicações para 2030?",
+])
+def test_future_prediction_forms_are_rejected_before_fast_path(question):
+    assert unsupported_scope(question) == "previsões futuras"
+
+
 def test_scope_guard_runs_before_planner_and_database():
     explorer = SUSExplorer.__new__(SUSExplorer)
     explorer.llm = Mock()

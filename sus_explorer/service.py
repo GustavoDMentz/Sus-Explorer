@@ -14,6 +14,8 @@ from .postgres_executor import PostgresQueryExecutor
 from .query_history import record_query, safe_provenance, event, observe_result
 from .schemas import DAILY_QUERY_UNSUPPORTED
 from .scope import scope_message, unsupported_scope
+from .query_errors import classify_query_error
+from .deterministic_answer import render as deterministic_answer
 
 
 _DAILY_INTENT = re.compile(
@@ -89,6 +91,15 @@ class SUSExplorer:
 
     def ask(self, question: str) -> dict:
         request_started = time.perf_counter()
+        profiling: dict[str, int | str | bool] = {"trace_id": str(uuid4())}
+
+        def elapsed(name: str, started: float) -> None:
+            profiling[name] = int((time.perf_counter() - started) * 1000)
+
+        def finish(payload: dict) -> dict:
+            profiling["total_ms"] = int((time.perf_counter() - request_started) * 1000)
+            payload["profiling"] = profiling
+            return payload
         # Validate before REGEX, Ollama or PostgreSQL access.
         if not isinstance(question, str):
             raise ValueError("Question must be a non-empty string")
@@ -104,7 +115,7 @@ class SUSExplorer:
             raise ValueError("Question exceeds the 4096-byte limit")
         unsupported = unsupported_scope(question)
         if unsupported and not is_document_only(question):
-            return {
+            return finish({
                 "needs_clarification": True,
                 "clarification_question": scope_message(unsupported),
                 "missing": [],
@@ -113,21 +124,33 @@ class SUSExplorer:
                 "planner_source": "scope_guard",
                 "result": None,
                 "answer": None,
-            }
+            })
         if is_document_only(question):
-            diagnostics = {"intent": "document", "routing": "document_router"}
-            search = getattr(self.knowledge, "search_with_diagnostics", None)
-            if search:
-                hits, retrieval_diagnostics = search(question)
-                diagnostics.update(retrieval_diagnostics)
-            else:
-                hits = self.knowledge.search(question)
-                diagnostics.update(candidate_count=len(hits), accepted_count=len(hits))
-            context_hits = select_context_hits(hits, diagnostics)
-            diagnostics["context_chunk_count"] = len(context_hits)
-            answer = answer_with_context(self.llm.client, question, {}, context_hits, diagnostics)
-            diagnostics["total_ms"] = int((time.perf_counter() - request_started) * 1000)
-            return {
+            try:
+                diagnostics = {"intent": "document", "routing": "document_router"}
+                search = getattr(self.knowledge, "search_with_diagnostics", None)
+                retrieval_started = time.perf_counter()
+                if search:
+                    hits, retrieval_diagnostics = search(question)
+                    diagnostics.update(retrieval_diagnostics)
+                else:
+                    hits = self.knowledge.search(question)
+                    diagnostics.update(candidate_count=len(hits), accepted_count=len(hits))
+                elapsed("retrieval_ms", retrieval_started)
+                context_hits = select_context_hits(hits, diagnostics)
+                diagnostics["context_chunk_count"] = len(context_hits)
+                generation_started = time.perf_counter()
+                answer = answer_with_context(self.llm.client, question, {}, context_hits, diagnostics)
+                elapsed("generation_ms", generation_started)
+                diagnostics["total_ms"] = int((time.perf_counter() - request_started) * 1000)
+            except Exception as exc:
+                failure = classify_query_error(exc, stage="retrieval")
+                return finish({"needs_clarification": False, "clarification_question": None,
+                    "missing": [], "missing_internal": [], "plan": {"operation": "document"},
+                    "planner_source": "document_router", "result": None, "answer": None,
+                    "failure": failure.model_dump(), "sources": [], "history_status": "disabled",
+                    "version_history": {"status": "disabled"}})
+            return finish({
                 "needs_clarification": False,
                 "clarification_question": None,
                 "missing": [],
@@ -145,9 +168,9 @@ class SUSExplorer:
                 } for hit in context_hits],
                 "history_status": "disabled",
                 "version_history": {"status": "disabled"},
-            }
+            })
         if _DAILY_INTENT.search(question):
-            return {
+            return finish({
                 "needs_clarification": True,
                 "clarification_question": DAILY_QUERY_UNSUPPORTED,
                 "missing": [],
@@ -155,12 +178,21 @@ class SUSExplorer:
                 "plan": {},
                 "result": None,
                 "answer": None,
-            }
-        plan = self.llm.plan(question)
+            })
+        planning_started = time.perf_counter()
+        try:
+            plan = self.llm.plan(question)
+        except Exception as exc:
+            elapsed("planning_ms", planning_started)
+            failure = classify_query_error(exc, stage="planning")
+            return finish({"needs_clarification": False, "clarification_question": None,
+                           "missing": [], "missing_internal": [], "plan": {}, "result": None,
+                           "answer": None, "sources": [], "failure": failure.model_dump()})
+        elapsed("planning_ms", planning_started)
         planner_source = getattr(self.llm, "last_planner_source", None)
 
         if plan.status == "needs_clarification":
-            return {
+            return finish({
                 "needs_clarification": True,
                 "clarification_question": (
                     plan.clarification_question
@@ -172,7 +204,7 @@ class SUSExplorer:
                 "planner_source": planner_source,
                 "result": None,
                 "answer": None,
-            }
+            })
 
         missing = self._missing_fields(plan)
 
@@ -190,7 +222,7 @@ class SUSExplorer:
                     + "."
                 )
 
-            return {
+            return finish({
                 "needs_clarification": True,
                 "clarification_question": question_text,
                 "missing": readable,
@@ -199,13 +231,15 @@ class SUSExplorer:
                 "planner_source": planner_source,
                 "result": None,
                 "answer": None,
-            }
+            })
 
         query_id = uuid4()
         started = time.perf_counter()
         result = None
         try:
+            sql_started = time.perf_counter()
             result = (self.executor if hasattr(self, "executor") else self.pni).execute(plan)
+            elapsed("sql_ms", sql_started)
             version_history = self._observe_result(plan, result)
             rag_started = time.perf_counter()
             knowledge = getattr(self, "knowledge", None)
@@ -229,24 +263,53 @@ class SUSExplorer:
             if document_context_requested:
                 from .analytics.temporal_query import temporal_answer_payload
                 payload = temporal_answer_payload(plan, result) if plan.operation == "temporal" else result.model_dump()
-                answer = answer_with_context(self.llm.client, question, payload, context_hits, diagnostics)
+                generation_started = time.perf_counter()
+                try:
+                    answer = answer_with_context(self.llm.client, question, payload, context_hits, diagnostics)
+                except Exception as exc:
+                    answer = deterministic_answer(plan, result)
+                    diagnostics["generation_fallback"] = classify_query_error(exc, stage="generation").code
+                elapsed("generation_ms", generation_started)
             else:
-                answer = self.llm.answer(question, plan, result)
+                generation_started = time.perf_counter()
+                # A simple deterministic plan does not need a second model call.
+                if planner_source == "regex":
+                    answer = deterministic_answer(plan, result)
+                    profiling["generation_mode"] = "deterministic"
+                else:
+                    try:
+                        answer = self.llm.answer(question, plan, result)
+                        profiling["generation_mode"] = "ollama"
+                    except Exception as exc:
+                        answer = deterministic_answer(plan, result)
+                        profiling["generation_mode"] = "deterministic_fallback"
+                        profiling["generation_failure"] = classify_query_error(exc, stage="generation").code
+                elapsed("generation_ms", generation_started)
             event("rag_answer_completed", retrieval_ms=retrieval_ms,
                   generation_ms=int((time.perf_counter() - rag_started) * 1000) - retrieval_ms,
                   retrieved_chunks=len(hits), included_chunks=len(context_hits))
             if document_context_requested:
                 diagnostics["total_ms"] = int((time.perf_counter() - request_started) * 1000)
-        except Exception:
+        except Exception as exc:
+            if "sql_ms" not in profiling:
+                elapsed("sql_ms", started)
             self._record_history(query_id, plan, result, "FAILED",
                                  int((time.perf_counter() - started) * 1000))
-            raise
+            failure = classify_query_error(exc, stage="sql" if result is None else "processing")
+            event("query_failed", level="WARNING", trace_id=profiling["trace_id"],
+                  stage=failure.stage, code=failure.code, error_type=type(exc).__name__)
+            return finish({"needs_clarification": False, "clarification_question": None,
+                           "missing": [], "missing_internal": [], "plan": plan.model_dump(),
+                           "planner_source": planner_source, "result": None, "answer": None,
+                           "sources": [], "query_id": str(query_id),
+                           "failure": failure.model_dump(), "history_status": "disabled",
+                           "version_history": {"status": "disabled"}})
         history_status = self._record_history(
             query_id, plan, result, "SUCCESS",
             int((time.perf_counter() - started) * 1000),
         )
 
-        return {
+        return finish({
             "needs_clarification": False,
             "clarification_question": None,
             "missing": [],
@@ -262,7 +325,7 @@ class SUSExplorer:
             "query_id": str(query_id),
             "history_status": history_status,
             "version_history": version_history,
-        }
+        })
 
     @staticmethod
     def _missing_fields(plan) -> list[str]:
