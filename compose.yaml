@@ -137,6 +137,40 @@ services:
       - docs/architecture.md
       - docs/data-sources.md
       - docs/analytics.md
+      - docs/demas-api.md
+      - docs/acquisition-jobs.md
+
+  acquisition-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:-sus_explorer}
+      POSTGRES_INGEST_USER: ${POSTGRES_INGEST_USER:-sus_explorer_ingest}
+      POSTGRES_INGEST_PASSWORD: ${POSTGRES_INGEST_PASSWORD:?Set POSTGRES_INGEST_PASSWORD in .env}
+      POSTGRES_REQUIRE_PROFILES: "1"
+      POSTGRES_SCHEMA: ${POSTGRES_SCHEMA:-sus_explorer}
+      POSTGRES_SSLMODE: disable
+      POSTGRES_TRUSTED_INTERNAL_NETWORK: "1"
+      ACQUISITION_STAGING_DIR: /staging
+      ACQUISITION_POLL_SECONDS: ${ACQUISITION_POLL_SECONDS:-3}
+      ACQUISITION_LEASE_SECONDS: ${ACQUISITION_LEASE_SECONDS:-900}
+      ACQUISITION_MAX_CONCURRENT_JOBS: ${ACQUISITION_MAX_CONCURRENT_JOBS:-1}
+      ACQUISITION_MIN_FREE_GIB: ${ACQUISITION_MIN_FREE_GIB:-8}
+      ACQUISITION_DELETE_STAGING_AFTER_SUCCESS: ${ACQUISITION_DELETE_STAGING_AFTER_SUCCESS:-1}
+      POSTGRES_INGEST_STATEMENT_TIMEOUT_MS: ${POSTGRES_INGEST_STATEMENT_TIMEOUT_MS:-300000}
+    volumes:
+      - ${ACQUISITION_STAGING_DIR:-./.staging}:/staging
+    mem_limit: ${ACQUISITION_WORKER_MEMORY_LIMIT:-2g}
+    command: ["python", "-m", "sus_explorer.acquisition_worker"]
 
   app:
     build:
@@ -164,6 +198,12 @@ services:
       POSTGRES_SCHEMA: ${POSTGRES_SCHEMA:-sus_explorer}
       POSTGRES_SSLMODE: disable
       POSTGRES_TRUSTED_INTERNAL_NETWORK: "1"
+      SUS_EXPLORER_DATA_PROVIDER: ${SUS_EXPLORER_DATA_PROVIDER:-auto}
+      OPEN_DATA_SUS_API_BASE_URL: ${OPEN_DATA_SUS_API_BASE_URL:-https://apidadosabertos.saude.gov.br}
+      OPEN_DATA_SUS_API_PAGE_SIZE: ${OPEN_DATA_SUS_API_PAGE_SIZE:-1000}
+      OPEN_DATA_SUS_API_MAX_PAGES: ${OPEN_DATA_SUS_API_MAX_PAGES:-10}
+      OPEN_DATA_SUS_API_TIMEOUT_SECONDS: ${OPEN_DATA_SUS_API_TIMEOUT_SECONDS:-30}
+      ACQUISITION_STAGING_DIR: /staging
       OLLAMA_BASE_URL: http://ollama:11434
       OLLAMA_TRUSTED_INTERNAL_NETWORK: "1"
       OLLAMA_CHAT_MODEL: ${OLLAMA_CHAT_MODEL:-qwen3:4b-instruct-2507-q4_K_M}
@@ -174,14 +214,17 @@ services:
       OLLAMA_MAX_CONCURRENT: ${OLLAMA_MAX_CONCURRENT:-1}
       OLLAMA_NUM_CTX: ${OLLAMA_NUM_CTX:-4096}
       OLLAMA_QUEUE_TIMEOUT: ${OLLAMA_QUEUE_TIMEOUT:-60}
+      OLLAMA_MAX_OUTPUT_TOKENS: ${OLLAMA_MAX_OUTPUT_TOKENS:-512}
       RAG_EMBEDDING_DIM: ${RAG_EMBEDDING_DIM:-1024}
       RAG_TOP_K: ${RAG_TOP_K:-5}
-      RAG_MIN_SIMILARITY: ${RAG_MIN_SIMILARITY:-0.65}
+      RAG_MIN_SIMILARITY: ${RAG_MIN_SIMILARITY:-0.50}
       RAG_CHUNK_SIZE: ${RAG_CHUNK_SIZE:-700}
       RAG_CHUNK_OVERLAP: ${RAG_CHUNK_OVERLAP:-100}
       RAG_CONTEXT_CHARS: ${RAG_CONTEXT_CHARS:-3500}
     ports:
       - "127.0.0.1:8501:8501"
+    volumes:
+      - ${ACQUISITION_STAGING_DIR:-./.staging}:/staging:ro
     command:
       - streamlit
       - run

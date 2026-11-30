@@ -6,6 +6,6 @@ O estado da sessão conserva no máximo 20 resultados quando o usuário habilita
 
 Resultados distinguem observações diretas, métricas derivadas e contexto documental. Tabelas preservam valores exatos; gráficos omitem números que o navegador não representa com segurança e não conectam lacunas. Referências documentais exibem arquivo, chunk e similaridade.
 
-Falhas de configuração, banco ou Ollama aparecem como mensagem genérica ao usuário; detalhes e credenciais não são expostos. Pergunta vazia é recusada antes do serviço. O catálogo informa indisponibilidade sem convertê-la em zero.
+Falhas de configuração, banco, plano, dados indisponíveis ou Ollama aparecem com categoria compreensível ao usuário, sem detalhes de infraestrutura ou credenciais. O expander de diagnóstico mostra identificador de rastreamento e tempos por etapa. Uma pergunta vazia é recusada antes do serviço. O catálogo informa indisponibilidade sem convertê-la em zero.
 
 Os testes funcionais usam `streamlit.testing.v1.AppTest` para submissão, estado, histórico, esclarecimento, erros, tabelas, gráficos, referências, catálogo e controles de visualização. Eles isolam fronteiras externas e não substituem o E2E real.

@@ -89,7 +89,7 @@ def _counts(db, run_id, source, resource_id):
 
 def ingest_csv(path: Path, *, year: int, month: int, uf: str, resource_id: str,
                encoding: str = "utf-8-sig", delimiter: str = ",", batch_size: int = 1000,
-               connection=None, zip_member: str | None = None) -> dict:
+               connection=None, zip_member: str | None = None, progress=None) -> dict:
     if type(year) is not int or not 2020 <= year <= 2100 or type(month) is not int or not 1 <= month <= 12 or uf not in UFS:
         raise ValueError("Partição inválida")
     if not resource_id or len(resource_id) > 300 or any(char.isspace() for char in resource_id):
@@ -167,6 +167,8 @@ def ingest_csv(path: Path, *, year: int, month: int, uf: str, resource_id: str,
                             record_key=key, external_id=key, payload=payload, fetched_at=fetched_at,
                             ingestion_run_id=run_id, projection=projection)
                     event("csv_ingestion_batch", ingestion_run_id=run_id, rows_seen=seen)
+                    if progress:
+                        progress(seen)
             if _hash_file(path) != snapshot["sha256"] or seen != snapshot["rows"]:
                 raise ValueError("Arquivo CSV mudou durante a ingestão")
             counts = _counts(db, run_id, source, resource)

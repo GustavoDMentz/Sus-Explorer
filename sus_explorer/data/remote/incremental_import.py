@@ -49,7 +49,7 @@ def _write_json(path: Path, payload: dict) -> None:
 
 
 def download_competence(entry: dict, staging: Path, *, opener=None,
-                        chunk_size: int = 1024 * 1024) -> DownloadedFile:
+                        chunk_size: int = 1024 * 1024, progress=None) -> DownloadedFile:
     """Download one catalog entry, resuming a matching ``.part`` file."""
     if not 64 * 1024 <= chunk_size <= 16 * 1024 * 1024:
         raise ValueError("chunk_size fora do intervalo")
@@ -80,6 +80,8 @@ def download_competence(entry: dict, staging: Path, *, opener=None,
         owned = bool(final_metadata and final_metadata.get("identity") == {
             "url": url, "content_length": expected, "etag": etag
         } and final_metadata.get("sha256") == digest and final_metadata.get("created_by_job") is True)
+        if progress:
+            progress(expected, expected)
         return DownloadedFile(final, digest, expected, owned)
 
     resume_at = partial.stat().st_size if partial.exists() else 0
@@ -97,6 +99,8 @@ def download_competence(entry: dict, staging: Path, *, opener=None,
         metadata_path.unlink(missing_ok=True)
         _write_json(final_metadata_path, {"identity": identity, "sha256": digest,
                                           "created_by_job": True})
+        if progress:
+            progress(expected, expected)
         return DownloadedFile(final, digest, expected, True)
 
     headers = {"User-Agent": USER_AGENT}
@@ -127,6 +131,8 @@ def download_competence(entry: dict, staging: Path, *, opener=None,
         with partial.open(mode) as output:
             while block := response.read(chunk_size):
                 output.write(block)
+                if progress:
+                    progress(output.tell(), expected)
 
     actual = partial.stat().st_size
     if actual != expected:
@@ -141,7 +147,9 @@ def download_competence(entry: dict, staging: Path, *, opener=None,
 
 def import_competence(entry: dict, staging: Path, *, ufs: list[str],
                       delete_after_success: bool = False, opener=None,
-                      ingest=ingest_csv) -> dict:
+                      ingest=ingest_csv, download_progress=None,
+                      before_partition=None, partition_completed=None,
+                      ingestion_progress=None) -> dict:
     """Download once and import each UF, persisting a resumable job checkpoint."""
     if not ufs or len(set(ufs)) != len(ufs) or any(uf not in UFS for uf in ufs):
         raise ValueError("Lista de UFs inválida")
@@ -149,7 +157,7 @@ def import_competence(entry: dict, staging: Path, *, ufs: list[str],
     resource_id = entry.get("resource_id")
     if type(year) is not int or type(month) is not int or not isinstance(resource_id, str):
         raise ValueError("Metadados de competência incompletos")
-    downloaded = download_competence(entry, staging, opener=opener)
+    downloaded = download_competence(entry, staging, opener=opener, progress=download_progress)
     checkpoint_path = staging.resolve() / f"import-{year:04d}-{month:02d}.json"
     checkpoint = ({"year": year, "month": month, "source_sha256": downloaded.sha256,
                    "source_size": downloaded.size, "partitions": {}}
@@ -162,8 +170,11 @@ def import_competence(entry: dict, staging: Path, *, ufs: list[str],
     for uf in ufs:
         if checkpoint["partitions"].get(uf, {}).get("status") == "SUCCESS":
             continue
+        if before_partition:
+            before_partition(uf)
         result = ingest(downloaded.path, year=year, month=month, uf=uf,
-                        resource_id=resource_id, encoding="latin-1", delimiter=";")
+                        resource_id=resource_id, encoding="latin-1", delimiter=";",
+                        progress=ingestion_progress)
         if result["status"] != "SUCCESS":
             raise RuntimeError(f"Ingestão de {uf} não terminou com SUCCESS")
         checkpoint["partitions"][uf] = {
@@ -171,6 +182,8 @@ def import_competence(entry: dict, staging: Path, *, ufs: list[str],
             "records_received": result["records_received"],
         }
         _write_json(checkpoint_path, checkpoint)
+        if partition_completed:
+            partition_completed(uf, result, checkpoint)
 
     checkpoint["complete"] = all(
         checkpoint["partitions"].get(uf, {}).get("status") == "SUCCESS" for uf in ufs)

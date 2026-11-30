@@ -6,6 +6,8 @@ O sistema conta eventos de doses/registros do SI-PNI. Não há identidade de pes
 
 Filtros disponíveis incluem competência, UF do estabelecimento, município do estabelecimento, vacina, sexo e faixa etária. Idade é apresentada em faixas de cinco anos; células pequenas são suprimidas conforme [privacy.md](privacy.md).
 
+Quando não existir uma competência `SUCCESS` reconciliada para todos os filtros temporais solicitados, o serviço devolve `DATA_UNAVAILABLE`. Não converte a condição em zero, não amplia timeouts e não usa fontes legadas como fallback silencioso.
+
 ## Integridade da contagem
 
 - `co_documento` é a identidade dentro da origem/partição;

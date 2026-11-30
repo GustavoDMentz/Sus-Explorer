@@ -122,3 +122,19 @@ def test_retry_recognizes_job_owned_download_and_can_clean_it(tmp_path):
                                  opener=lambda *_args, **_kwargs: None)
     assert second.created_by_job is True
     assert source.exists()
+
+
+def test_import_forwards_ingestion_progress_callback(tmp_path):
+    content = b"existing source"
+    path = tmp_path / "vacinacao_jan_2026_csv.zip"
+    path.write_bytes(content)
+    progress = []
+
+    def ingest(_source, **kwargs):
+        assert callable(kwargs["progress"])
+        kwargs["progress"](3)
+        return {"id": 1, "status": "SUCCESS", "records_received": 3}
+
+    import_competence(entry(content), tmp_path, ufs=["AC"], ingest=ingest,
+                      ingestion_progress=progress.append)
+    assert progress == [3]

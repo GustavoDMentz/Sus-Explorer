@@ -21,7 +21,7 @@ O Compose inicializa PostgreSQL/pgvector e Ollama, aplica migrations pendentes, 
 Ao abrir o aplicativo:
 
 1. Escreva uma pergunta indicando **local e período**.
-2. Clique em **Explorar** e aguarde o processamento. Algumas consultas podem levar minutos.
+2. Clique em **Explorar** e aguarde o processamento. Contagens simples usam um caminho determinístico e não dependem de uma segunda geração do modelo; análises interpretativas ainda podem levar mais tempo.
 3. Examine os números, gráficos, avisos e a aba **Fontes e proveniência**.
 
 O processamento de IA usa modelos locais no Ollama; as consultas analíticas leem as partições completas já importadas no PostgreSQL.
