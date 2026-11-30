@@ -10,7 +10,7 @@ from uuid import uuid4
 from .llm import OllamaAnalyst
 from .rag import (KnowledgeStore, answer_with_context, is_document_only,
                   select_context_hits, needs_document_context)
-from .postgres_executor import PostgresQueryExecutor
+from .data_provider import DataProviderRouter
 from .query_history import record_query, safe_provenance, event, observe_result
 from .schemas import DAILY_QUERY_UNSUPPORTED
 from .scope import scope_message, unsupported_scope
@@ -57,7 +57,7 @@ class SUSExplorer:
     def __init__(self, *, ollama_model=None):
         self.llm = OllamaAnalyst(model=ollama_model)
         self.knowledge = KnowledgeStore(self.llm.client)
-        self.executor = PostgresQueryExecutor()
+        self.executor = DataProviderRouter()
         self.pni = self.executor  # existing internal call sites use this attribute
         self.history_enabled = os.getenv("POSTGRES_HISTORY_ENABLED") == "1"
         self.version_history_enabled = os.getenv("ANALYTICAL_HISTORY_ENABLED") == "1"
@@ -298,12 +298,14 @@ class SUSExplorer:
             failure = classify_query_error(exc, stage="sql" if result is None else "processing")
             event("query_failed", level="WARNING", trace_id=profiling["trace_id"],
                   stage=failure.stage, code=failure.code, error_type=type(exc).__name__)
+            acquisition = getattr(exc, "details", None)
             return finish({"needs_clarification": False, "clarification_question": None,
                            "missing": [], "missing_internal": [], "plan": plan.model_dump(),
                            "planner_source": planner_source, "result": None, "answer": None,
                            "sources": [], "query_id": str(query_id),
                            "failure": failure.model_dump(), "history_status": "disabled",
-                           "version_history": {"status": "disabled"}})
+                           "version_history": {"status": "disabled"},
+                           **({"acquisition": acquisition} if isinstance(acquisition, dict) else {})})
         history_status = self._record_history(
             query_id, plan, result, "SUCCESS",
             int((time.perf_counter() - started) * 1000),

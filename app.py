@@ -113,6 +113,7 @@ with explorer_tab:
             st.session_state.pop('query_result', None)
             st.session_state.pop('query_error', None)
             st.session_state.pop('analytical_versions', None)
+            st.session_state.pop('acquisition_estimate', None)
             try:
                 with st.spinner('Planejando, consultando os dados e preparando o resultado. Aguarde…', show_time=True):
                     explorer = get_explorer()
@@ -142,6 +143,43 @@ with explorer_tab:
             st.error(failure.get('message', 'A consulta não pôde ser concluída.'))
             st.caption('Diagnóstico: ' + failure.get('code', 'QUERY_FAILED') +
                        ' · etapa: ' + failure.get('stage', 'unknown'))
+            if acquisition := payload.get('acquisition'):
+                st.warning('Aquisição explícita necessária: a consulta não será respondida até que as partições sejam reconciliadas.')
+                st.write('Competências necessárias: ' + ', '.join(acquisition.get('partitions', [])))
+                st.caption(acquisition.get('estimate_status', ''))
+                if st.button('Verificar tamanho oficial antes de adquirir', key='estimate_acquisition'):
+                    try:
+                        from sus_explorer.acquisition import estimate_acquisition
+                        st.session_state['acquisition_estimate'] = estimate_acquisition(acquisition.get('partitions', []))
+                    except Exception:
+                        st.error('Não foi possível consultar o catálogo oficial agora. Nenhum download foi iniciado.')
+                if estimate := st.session_state.get('acquisition_estimate'):
+                    total = estimate.get('known_compressed_bytes', 0)
+                    staging = estimate.get('minimum_staging_bytes', 0)
+                    st.caption('ZIPs comprimidos únicos conhecidos: ' + f'{total / (1024 ** 3):.2f} GiB' +
+                               ' · espaço livre mínimo no staging: ' + f'{staging / (1024 ** 3):.2f} GiB' +
+                               '. PostgreSQL, índices e WAL exigem orçamento separado.')
+                    st.dataframe(pd.DataFrame(estimate.get('rows', [])), hide_index=True, width='stretch')
+                authorize_key = 'authorize_acquisition_' + str(payload.get('query_id', 'current'))
+                if st.checkbox('Autorizo enfileirar esta aquisição oficial.', key=authorize_key):
+                    if st.button('Enfileirar aquisição', key='queue_' + authorize_key):
+                        estimate = st.session_state.get('acquisition_estimate') or {}
+                        expected = sorted(acquisition.get('partitions', []))
+                        if estimate.get('partitions') != expected or estimate.get('catalog_errors') or any(
+                                not row.get('available') for row in estimate.get('rows', [])):
+                            st.warning('Verifique uma estimativa oficial completa antes de enfileirar. Nenhum download foi iniciado.')
+                        else:
+                            try:
+                                from sus_explorer.acquisition_jobs import create_job
+                                queued = create_job(expected)
+                                st.success('Job ' + str(queued['id']) + ' enfileirado com status ' + queued['status'] + '.')
+                            except Exception:
+                                st.error('Não foi possível enfileirar a aquisição. Confira migrations e o worker, sem iniciar download automaticamente.')
+                st.caption('O job será executado pelo worker de ingestão, que tem credencial separada.')
+                with st.expander('Alternativa técnica para operação assistida', expanded=False):
+                    st.caption('O fluxo normal é enfileirar acima. Estes comandos não são necessários para usar a interface.')
+                    for command in acquisition.get('commands', []):
+                        st.code(command, language='powershell')
         elif payload.get('needs_clarification'):
             pass
         if payload.get('rag_diagnostics'):
@@ -200,6 +238,9 @@ with history_tab:
 with catalog_tab:
     st.subheader('Disponibilidade dos dados')
     st.caption('Verifique quais competências possuem ingestão completa no PostgreSQL, sem ler microdados na interface.')
+    configured_provider = os.getenv('SUS_EXPLORER_DATA_PROVIDER', 'auto').lower()
+    if configured_provider in ('auto', 'demas_api'):
+        st.caption('Consultas sem cobertura local podem tentar a API oficial DEMAS. A disponibilidade remota depende dos filtros e da completude que o contrato da API permitir.')
     catalog_uf = st.selectbox('UF', [
         'AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MT',
         'MS', 'MG', 'PA', 'PB', 'PR', 'PE', 'PI', 'RJ', 'RN', 'RS',
@@ -239,9 +280,101 @@ with catalog_tab:
                 st.caption('Comparação somente nesta sessão, para a mesma UF e ano. Mudanças em metadados não comprovam revisão dos registros de vacinação.')
             else:
                 st.caption('Esta é a primeira verificação desta UF e ano na sessão. Verifique novamente para comparar.')
-            if any(row['Situação'] == 'Não verificada' for row in catalog['rows']):
-                st.warning('Algumas competências não puderam ser verificadas. Isso não significa ausência de dados.')
+            unavailable = [row for row in catalog['rows'] if row['Situação'] != 'Disponível']
+            if unavailable:
+                st.warning('Algumas competências não estão completas no PostgreSQL. Isso não significa zero doses.')
             st.caption('Disponível indica uma ingestão concluída e validada. Não encontrada ou incompleta não significa zero doses.')
+
+    with st.expander('Gerenciar aquisições oficiais', expanded=False):
+        st.caption('O worker só processa jobs autorizados. A estimativa consulta o catálogo e HEADs oficiais; não inicia download.')
+        try:
+            from sus_explorer.acquisition import staging_status
+            staging = staging_status()
+            st.caption('Staging: ' + staging['path'] + ' · usado ' +
+                       f"{staging['used_bytes'] / (1024 ** 3):.2f} GiB" + ' de ' +
+                       f"{staging['total_bytes'] / (1024 ** 3):.2f} GiB" + ' · livre ' +
+                       f"{staging['free_bytes'] / (1024 ** 3):.2f} GiB")
+        except OSError:
+            st.warning('Não foi possível medir o volume de staging configurado; o worker verificará o espaço antes de baixar.')
+        manage_year = st.number_input('Ano da aquisição', min_value=2020, max_value=2100,
+                                      value=2026, step=1, key='acquisition_year')
+        manage_months = st.multiselect('Meses', list(range(1, 13)), default=[5], key='acquisition_months')
+        manage_ufs = st.multiselect('UFs para aquisição', [
+            'AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MT',
+            'MS', 'MG', 'PA', 'PB', 'PR', 'PE', 'PI', 'RJ', 'RN', 'RS',
+            'RO', 'RR', 'SC', 'SP', 'SE', 'TO',
+        ], default=['RS'], key='acquisition_ufs')
+        managed_partitions = [f'ano={int(manage_year)}/mes={month:02d}/uf={uf}'
+                              for month in manage_months for uf in manage_ufs]
+        if st.button('Estimar aquisição selecionada', key='estimate_selected_acquisition'):
+            try:
+                from sus_explorer.acquisition import estimate_acquisition
+                st.session_state['managed_acquisition_estimate'] = estimate_acquisition(managed_partitions)
+            except Exception:
+                st.error('Não foi possível estimar no catálogo oficial. Nenhum arquivo foi baixado.')
+        if managed_estimate := st.session_state.get('managed_acquisition_estimate'):
+            st.dataframe(pd.DataFrame(managed_estimate.get('rows', [])), hide_index=True, width='stretch')
+            st.caption('ZIPs comprimidos únicos conhecidos: ' + f"{managed_estimate.get('known_compressed_bytes', 0) / (1024 ** 3):.2f} GiB" +
+                       ' · espaço livre mínimo no staging: ' + f"{managed_estimate.get('minimum_staging_bytes', 0) / (1024 ** 3):.2f} GiB" +
+                       '. O worker usa uma competência por vez; PostgreSQL, índices e WAL exigem espaço adicional.')
+        if st.checkbox('Autorizo a aquisição selecionada.', key='authorize_selected_acquisition'):
+            if st.button('Enfileirar seleção', key='queue_selected_acquisition'):
+                expected = sorted(managed_partitions)
+                if (not managed_estimate or managed_estimate.get('partitions') != expected or
+                        managed_estimate.get('catalog_errors') or any(
+                            not row.get('available') for row in managed_estimate.get('rows', []))):
+                    st.warning('Estime todas as competências selecionadas antes de enfileirar. Nenhum download foi iniciado.')
+                else:
+                    try:
+                        from sus_explorer.acquisition_jobs import create_job
+                        job = create_job(expected)
+                        st.success('Job ' + str(job['id']) + ' em ' + job['status'] + '.')
+                    except Exception:
+                        st.error('Não foi possível criar o job. Verifique migrations e o serviço worker.')
+        try:
+            from sus_explorer.acquisition_jobs import list_jobs, request_job_control
+            jobs = list_jobs()
+            if jobs:
+                view = [{key: row.get(key) for key in (
+                    'id', 'status', 'control_requested', 'expected_bytes', 'bytes_received',
+                    'records_processed', 'records_persisted', 'attempts', 'created_at', 'updated_at', 'finished_at', 'error_summary'
+                )} for row in jobs]
+                st.dataframe(pd.DataFrame(view), hide_index=True, width='stretch')
+                active = next((row for row in jobs if row['status'] not in ('SUCCESS', 'FAILED', 'CANCELLED')), None)
+                if active:
+                    controls = st.columns(2)
+                    requested_action = 'RESUME' if active['status'] == 'PAUSED' else 'PAUSE'
+                    requested_label = 'Retomar' if active['status'] == 'PAUSED' else 'Pausar'
+                    for column, label, action in zip(controls, (requested_label, 'Cancelar'), (requested_action, 'CANCEL')):
+                        if column.button(label, key=f'{action}_{active["id"]}'):
+                            request_job_control(str(active['id']), action)
+                            st.info('Solicitação ' + action + ' registrada para o job ativo.')
+                failed = next((row for row in jobs if row['status'] == 'FAILED'), None)
+                if failed and st.button('Reprocessar último job com falha', key=f"retry_{failed['id']}"):
+                    from sus_explorer.acquisition_jobs import create_job
+                    retried = create_job(list(failed['partitions']))
+                    st.success('Novo job ' + str(retried['id']) + ' em ' + retried['status'] + '.')
+                chosen_id = st.selectbox('Detalhar job', [str(row['id']) for row in jobs], key='acquisition_job_detail')
+                chosen = next(row for row in jobs if str(row['id']) == chosen_id)
+                with st.expander('Proveniência e checkpoints do job', expanded=False):
+                    st.json({key: chosen.get(key) for key in (
+                        'source', 'partitions', 'source_metadata', 'checkpoints', 'worker_id', 'lease_expires_at'
+                    )})
+                pending = st.session_state.get('query_result') or {}
+                if (any(row['status'] == 'SUCCESS' for row in jobs) and pending.get('acquisition') and
+                        st.session_state.get('result_question') and
+                        st.button('Reexecutar pergunta pendente', key='retry_pending_query')):
+                    try:
+                        explorer = get_explorer()
+                        explorer.llm.deterministic_enabled = st.session_state.get('regex_planner_enabled', True)
+                        st.session_state['query_result'] = explorer.ask(st.session_state['result_question'])
+                        st.success('Pergunta reexecutada com a disponibilidade atual.')
+                    except Exception:
+                        st.error('Não foi possível reexecutar a pergunta pendente agora.')
+            else:
+                st.info('Nenhum job de aquisição registrado.')
+        except Exception:
+            st.caption('Histórico de jobs ficará disponível após aplicar a migration de aquisição.')
 
 
 with sources_tab:
@@ -256,7 +389,7 @@ with sources_tab:
         executor = origin.get('executor', 'postgres')
         columns = st.columns(3)
         columns[0].write('**Executor analítico**')
-        columns[0].write('PostgreSQL' if executor == 'postgres' else 'Origem não verificada')
+        columns[0].write('PostgreSQL' if executor == 'postgres' else 'API oficial DEMAS' if executor == 'demas_api' else 'Origem não verificada')
         columns[1].write('**Período**')
         columns[1].write(str(origin.get('period') or '—'))
         columns[2].write('**Partições consultadas**')
@@ -266,9 +399,14 @@ with sources_tab:
             st.write('Partições analisadas: ' + ', '.join(origin['partitions']))
         if origin.get('missing_partitions'):
             st.warning('Partições ausentes: ' + ', '.join(origin['missing_partitions']))
-        if origin.get('source_sha256'):
-            st.caption('SHA-256 da origem materializada: ' + origin['source_sha256'])
-        if origin.get('ingestion_run_id'):
-            st.caption('Execução de ingestão: ' + str(origin['ingestion_run_id']))
+        if origin.get('source_sha256s'):
+            st.caption('SHA-256 da(s) origem(ns) materializada(s): ' + ', '.join(origin['source_sha256s']))
+        if origin.get('ingestion_run_ids'):
+            st.caption('Execução(ões) de ingestão: ' + ', '.join(
+                str(run_id) for run_id in origin['ingestion_run_ids']))
+        if executor == 'demas_api':
+            st.caption('Fonte direta: ' + str(origin.get('method', 'GET')) + ' ' + str(origin.get('endpoint', '—')))
+            st.caption('Páginas: ' + str(origin.get('pages_retrieved', '—')) + ' · completude: ' + ('confirmada' if origin.get('complete') else 'não confirmada') + ' · cache: ' + str(origin.get('cache', '—')))
+            st.caption('Rastreamento da consulta: ' + str(origin.get('trace_id', '—')))
         if payload.get('history_status') == 'saved':
             st.caption('Histórico operacional salvo no PostgreSQL; o executor analítico aparece acima.')

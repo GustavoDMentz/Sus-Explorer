@@ -61,7 +61,7 @@ def safe_provenance(result) -> dict:
 def record_query(*, query_id: UUID, plan, executor: str, status: str,
                  duration_ms: int, provenance: dict | None = None,
                  connection=None) -> None:
-    if executor not in {"r2", "postgres", "unknown"} or status not in {"SUCCESS", "FAILED"}:
+    if executor not in {"r2", "postgres", "demas_api", "unknown"} or status not in {"SUCCESS", "FAILED"}:
         raise ValueError("Invalid query history status or executor")
     if type(duration_ms) is not int or duration_ms < 0:
         raise ValueError("Invalid query history duration")

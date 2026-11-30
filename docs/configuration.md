@@ -11,6 +11,8 @@ Use `.env.example` como contrato. `.env` é ignorado pelo Git.
 | PostgreSQL | host, porta, banco, schema, SSL e timeouts | Serviço remoto exige TLS `require` ou mais forte |
 | Papéis | credenciais `MIGRATOR`, `INGEST`, `HISTORY`, `READER` | Ative `POSTGRES_REQUIRE_PROFILES=1` após configurar todos |
 | Históricos | `POSTGRES_HISTORY_ENABLED`, `ANALYTICAL_HISTORY_ENABLED`, chave | Desligados por padrão; chave fica fora do Git |
+| API DEMAS | `SUS_EXPLORER_DATA_PROVIDER`, `OPEN_DATA_SUS_API_BASE_URL`, `OPEN_DATA_SUS_API_PAGE_SIZE`, `OPEN_DATA_SUS_API_MAX_PAGES`, `OPEN_DATA_SUS_API_TIMEOUT_SECONDS` | `auto` tenta PostgreSQL reconciliado e depois DEMAS; URL é restrita ao domínio oficial e páginas incompletas falham sem resultado |
+| Aquisição | `ACQUISITION_STAGING_DIR`, `ACQUISITION_POLL_SECONDS`, `ACQUISITION_LEASE_SECONDS`, `ACQUISITION_MAX_CONCURRENT_JOBS`, `ACQUISITION_MIN_FREE_GIB`, `ACQUISITION_DELETE_STAGING_AFTER_SUCCESS` | Worker separado usa o perfil `INGEST`; prefira staging em unidade externa. O lease deve cobrir uma transação de lote; o padrão é 900 s. A concorrência suportada é 1 para não multiplicar I/O de ZIPs nacionais, e só há download após autorização e estimativa na interface |
 
 ## Diagnóstico
 

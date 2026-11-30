@@ -89,7 +89,7 @@ def test_migrations_run_as_the_migrator_profile_and_leave_every_table_to_its_gro
     with login_connection("migrator") as admin:
         applied = migrate(admin, schema=schema)
         assert migrate(admin, schema=schema) == []
-    assert applied[-1] == "010_login_role_privileges.sql" and len(applied) == 10
+    assert applied[-1] == "011_acquisition_jobs.sql" and len(applied) == 11
     owners = {row["tablename"]: row["tableowner"] for row in superuser.execute(
         "SELECT tablename, tableowner FROM pg_tables WHERE schemaname = %s", (schema,)).fetchall()}
     owners.pop("schema_migrations", None)             # bookkeeping table, created by the runner
@@ -111,6 +111,13 @@ def test_reader_profile_is_read_only_everywhere(profiles):
         denied(reader, "INSERT INTO knowledge_documents (title, source, source_type, original_reference, "
                        "content_hash, embedding_model) VALUES ('t','s','markdown','r','" + "a" * 64 + "','m')")
         denied(reader, "INSERT INTO query_history DEFAULT VALUES")
+        # The reader may only create a request and request a control action for
+        # acquisition jobs; it cannot advance an ingestion state.
+        reader.execute("""INSERT INTO acquisition_jobs (id, request_key, source, partitions)
+            VALUES (%s, %s, 'opendatasus_csv', '[\"ano=2026/mes=05/uf=RS\"]'::jsonb)""",
+                       (uuid4(), "a" * 64))
+        reader.commit()
+        denied(reader, "UPDATE acquisition_jobs SET status='SUCCESS'")
         denied(reader, "DELETE FROM datasus_raw_records")
         denied(reader, "CREATE TABLE attacker_table (id integer)")
 

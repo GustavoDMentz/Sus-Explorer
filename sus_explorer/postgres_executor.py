@@ -119,9 +119,14 @@ class PostgresQueryExecutor:
 
     def _provenance(self, plan, runs, missing, started):
         labels = [run["metadata"]["partition"] for run in runs]
+        source_hashes = sorted({
+            source_hash for run in runs
+            if isinstance((source_hash := run["metadata"].get("source_sha256")), str)
+        })
         return {"source": SOURCE_LABEL, "executor": "postgres",
                 "ingestion_sources": sorted({run["source"] for run in runs}),
                 "ingestion_run_ids": [run["id"] for run in runs],
+                "source_sha256s": source_hashes,
                 "uf_partition": plan.uf, "period": f"{plan.year}-{plan.month:02d}" if plan.month else str(plan.year) if plan.year else None,
                 "partition": labels[0] if len(labels) == 1 else None,
                 "partitions": labels, "partitions_consulted": len(labels),
