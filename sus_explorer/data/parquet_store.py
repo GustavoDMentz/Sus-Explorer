@@ -1,0 +1,118 @@
+"""Direct ZIP-to-Parquet SI-PNI persistence; PostgreSQL receives metadata only."""
+from __future__ import annotations
+
+import os
+import shutil
+import uuid
+from pathlib import Path
+
+import duckdb
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from .persistence.immunization_transform import project
+from .persistence.payload_policy import allowed_columns
+
+
+def root(*, create: bool = True) -> Path:
+    value = os.getenv("PARQUET_DATA_DIR")
+    if not value:
+        raise RuntimeError("PARQUET_DATA_DIR é obrigatório; use uma unidade de dados dedicada")
+    path = Path(value).resolve()
+    if create:
+        path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def partition_path(year: int, month: int, uf: str) -> Path:
+    return root(create=False) / f"ano={year:04d}" / f"mes={month:02d}" / f"uf={uf}" / "data.parquet"
+
+
+def published_path(metadata: dict) -> Path | None:
+    """Resolve a committed file only within its declared partition on the data volume."""
+    label = metadata.get("partition", "")
+    parts = label.split("/")
+    if len(parts) != 3 or not all("=" in part for part in parts):
+        return None
+    expected = (root(create=False) / parts[0] / parts[1] / parts[2]).resolve()
+    value = metadata.get("parquet_path")
+    candidate = Path(value).resolve() if isinstance(value, str) else expected / "data.parquet"
+    if candidate.parent != expected or candidate.suffix != ".parquet":
+        return None
+    if not candidate.is_file():
+        return None
+    expected_bytes = metadata.get("parquet_bytes")
+    if isinstance(expected_bytes, int) and candidate.stat().st_size != expected_bytes:
+        return None
+    return candidate
+
+
+def schema() -> pa.Schema:
+    # Strings preserve official codes (leading zeroes included); dates are kept
+    # in ISO form and cast only by controlled DuckDB expressions.
+    names = ["record_key", *sorted(allowed_columns())]
+    return pa.schema([(name, pa.string()) for name in names])
+
+
+def normalized(row: dict, uf: str) -> dict:
+    key, payload, _projection = project(row, uf, csv_source=True)
+    values = {name: None for name in SCHEMA.names}
+    values["record_key"] = key
+    for name, value in payload.items():
+        values[name] = None if value is None else str(value)
+    return values
+
+
+SCHEMA = schema()
+
+
+class PartitionWriter:
+    def __init__(self, year: int, month: int, uf: str):
+        self.year, self.month, self.uf = year, month, uf
+        self.work = root() / ".work" / str(uuid.uuid4())
+        self.work.mkdir(parents=True)
+        self.raw = self.work / "raw.parquet"
+        self.writer = pq.ParquetWriter(self.raw, SCHEMA, compression="zstd")
+        self.final = root(create=False) / f"ano={year:04d}" / f"mes={month:02d}" / f"uf={uf}" / f"{uuid.uuid4()}.parquet"
+        self.source_rows = 0
+
+    def write(self, rows: list[dict]) -> None:
+        if rows:
+            self.writer.write_table(pa.Table.from_pylist(rows, schema=SCHEMA))
+            self.source_rows += len(rows)
+
+    def publish(self) -> dict:
+        self.writer.close()
+        temporary = self.work / "published.parquet"
+        connection = duckdb.connect(":memory:")
+        try:
+            connection.execute("SET memory_limit = ?", [os.getenv("DUCKDB_MEMORY_LIMIT", "4GB")])
+            connection.execute("SET threads = ?", [int(os.getenv("DUCKDB_THREADS", "2"))])
+            connection.execute("SET temp_directory = ?", [os.getenv("DUCKDB_TEMP_DIRECTORY", str(self.work))])
+            # The previous importer rejected duplicate identities. Preserve that
+            # invariant; silently dropping a row would change epidemiological data.
+            connection.execute("""COPY (
+                SELECT * EXCLUDE (rn) FROM (
+                  SELECT *, row_number() OVER (PARTITION BY record_key ORDER BY record_key) AS rn
+                  FROM read_parquet(?)
+                ) WHERE rn = 1
+              ) TO ? (FORMAT PARQUET, COMPRESSION ZSTD)""", [str(self.raw), str(temporary)])
+            rows = connection.execute("SELECT count(*) FROM read_parquet(?)", [str(temporary)]).fetchone()[0]
+        finally:
+            connection.close()
+        if rows != self.source_rows:
+            raise ValueError(f"co_documento duplicado no arquivo: {self.source_rows - rows} linha(s) repetida(s)")
+        self.final.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(temporary, self.final)
+        size = self.final.stat().st_size
+        shutil.rmtree(self.work, ignore_errors=True)
+        return {"source_rows": self.source_rows, "parquet_rows": int(rows),
+                "duplicates_removed": self.source_rows - int(rows),
+                "parquet_path": str(self.final), "parquet_bytes": size}
+
+    def abort(self) -> None:
+        try:
+            self.writer.close()
+        finally:
+            shutil.rmtree(self.work, ignore_errors=True)
+            self.final.unlink(missing_ok=True)

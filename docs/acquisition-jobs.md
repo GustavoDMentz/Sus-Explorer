@@ -42,10 +42,33 @@ mais disco persistente por menos rede e evita download duplicado.
 
 Pausar ou cancelar é aplicado em fronteiras seguras: durante download, entre
 blocos; durante importação, entre UFs. Não interrompe uma transação de UF em
-curso. Nenhum job é criado no boot e nenhum download começa sem autorização
-explícita na interface.
+curso. Antes da homologação, nenhum job é criado no boot e nenhum download
+começa sem autorização explícita; a autorização nacional posterior está descrita
+na seção seguinte.
 
-## População inicial
+## População histórica nacional
+
+Maio de 2026 é exclusivamente a competência de homologação. Com
+`HISTORICAL_POPULATION_ENABLED=1`, depois que as 27 UFs
+de maio de 2026 tiverem `SUCCESS` reconciliado, o `acquisition-worker` consulta
+a busca oficial do portal e descobre os anos publicados; não há uma lista ou
+intervalo histórico fixo no código. Em cada vez que a fila fica vazia, ele
+enfileira somente a próxima competência mensal que ainda tenha UFs pendentes.
+Assim, o worker continua após reinícios, mantém um ZIP por vez e não depende da
+sessão Streamlit nem do Ollama. A consulta ao catálogo é limitada por
+`HISTORICAL_POPULATION_DISCOVERY_SECONDS` (900 por padrão), não pelo ciclo de
+polling do worker.
+
+O valor padrão é `0` enquanto a homologação da publicação Parquet e do executor
+DuckDB não estiver concluída. A fila existente continua persistida.
+
+Uma falha de catálogo não é tratada como fim de histórico e não cria um job.
+O catálogo continua sendo a autoridade: recursos listados mas indisponíveis e
+anos cuja página não possa ser lida ficam fora de "reconciliados". A cobertura
+deve ser reportada por `sus_explorer.historical_population.summary`, que
+separa recursos descobertos/elegíveis, partições reconciliadas e pendentes.
+
+## População manual limitada
 
 Em **Disponibilidade dos dados → Gerenciar aquisições oficiais → Preparar
 população inicial**, escolha o intervalo, as UFs e o máximo de competências.

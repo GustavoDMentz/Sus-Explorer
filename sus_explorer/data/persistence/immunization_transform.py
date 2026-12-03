@@ -1,9 +1,10 @@
 """Shared SI-PNI row validation for legacy migration and direct imports."""
 from __future__ import annotations
 import re
+import json
 from datetime import date, datetime
 from .repositories import ImmunizationProjection
-from .payload_policy import filter_row
+from .payload_policy import allowed_columns, filter_row
 from .validation import PAYLOAD_MAX_BYTES, validate_json_object
 
 DATE_PREFIX = re.compile(r"^\d{4}-\d{2}-\d{2}(?:$|[T ])")
@@ -32,7 +33,32 @@ def _date(value) -> date:
     raise ValueError("Invalid dt_vacina")
 
 
-def project(row: dict, uf: str) -> tuple[str, dict, ImmunizationProjection]:
+def _validate_flat_csv_payload(payload: dict) -> dict:
+    """The CSV reader yields only strings/None and allowlisted, constant keys.
+
+    For this flat shape the generic depth/node walk cannot reject a row: there
+    are at most 25 nodes at depth two. Keep the exact JSON byte-size check.
+    """
+    if any(value is not None and not isinstance(value, str) for value in payload.values()):
+        return validate_json_object("payload", payload, max_bytes=PAYLOAD_MAX_BYTES)
+    # JSON escaping expands an ASCII character to at most six bytes. With at
+    # most the fixed allowlist of 24 keys and <=1024 chars per value, the
+    # encoded object is far below 4 MiB. ASCII strings are always JSON-safe;
+    # longer or non-ASCII values take the exact generic byte-size path.
+    if all(value is None or (len(value) <= 1024 and value.isascii())
+           for value in payload.values()):
+        return payload
+    try:
+        encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False,
+                             separators=(",", ":")).encode("utf-8")
+    except (TypeError, ValueError, UnicodeError) as exc:
+        raise ValueError("payload must contain valid JSON values") from exc
+    if len(encoded) > PAYLOAD_MAX_BYTES:
+        raise ValueError("payload exceeds its allowed size")
+    return payload
+
+
+def project(row: dict, uf: str, *, csv_source: bool = False) -> tuple[str, dict, ImmunizationProjection]:
     key = _text(row.get("co_documento"), "co_documento", max_length=1024)
     vaccine = _text(row.get("co_vacina"), "co_vacina")
     municipality = _text(
@@ -52,14 +78,15 @@ def project(row: dict, uf: str) -> tuple[str, dict, ImmunizationProjection]:
     vaccination_date = _date(row.get("dt_vacina"))
     payload = {}
     # Minimization: only allowlisted columns are persisted (see payload_policy).
-    kept, _dropped = filter_row(row)
+    kept = {name: value for name, value in row.items() if name in allowed_columns()} if csv_source else filter_row(row)[0]
     for name, value in kept.items():
         if isinstance(value, (date, datetime)):
             value = value.isoformat()
         if value is not None and not isinstance(value, (str, int, float, bool, list, dict)):
             raise ValueError("Unsupported source value type")
         payload[name] = value
-    payload = validate_json_object("payload", payload, max_bytes=PAYLOAD_MAX_BYTES)
+    payload = _validate_flat_csv_payload(payload) if csv_source else validate_json_object(
+        "payload", payload, max_bytes=PAYLOAD_MAX_BYTES)
     return key, payload, ImmunizationProjection(
         vaccine_code=vaccine, dose_code=dose, application_date=vaccination_date,
         establishment_municipality_code=municipality, establishment_uf=row_uf,

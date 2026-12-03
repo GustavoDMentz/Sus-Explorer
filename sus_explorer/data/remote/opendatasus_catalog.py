@@ -39,6 +39,10 @@ DATASET_URL = (
     f"https://{PORTAL_HOST}/dataset/"
     "doses-aplicadas-pelo-programa-de-nacional-de-imunizacoes-pni-{year}"
 )
+SEARCH_URL = f"https://{PORTAL_HOST}/dataset?q=doses%20aplicadas%20programa%20nacional%20imunizacoes"
+_DATASET_SLUG = re.compile(
+    r"doses-aplicadas-pelo-programa-de-nacional-de-imunizacoes-pni-(20\d{2})"
+)
 
 MONTHS = ("jan", "fev", "mar", "abr", "mai", "jun",
           "jul", "ago", "set", "out", "nov", "dez")
@@ -112,6 +116,43 @@ def fetch_dataset_page(year: int, *, opener: Opener | None = None) -> str:
     if len(body) > MAX_PAGE_BYTES:
         raise CatalogError("Página do dataset grande demais")
     return body.decode("utf-8", errors="replace")
+
+
+def discover_years(*, opener: Opener | None = None) -> list[int]:
+    """Discover SI-PNI years from the official catalogue search, not a range.
+
+    The portal's dataset list is the authority for the historical frontier.  A
+    failed or structurally changed listing is an error, never an empty history.
+    """
+    parsed = urllib.parse.urlsplit(SEARCH_URL)
+    if (parsed.scheme != "https" or parsed.hostname != PORTAL_HOST
+            or parsed.path != "/dataset" or parsed.query != "q=doses%20aplicadas%20programa%20nacional%20imunizacoes"
+            or parsed.fragment or parsed.username or parsed.password or parsed.port not in (None, 443)):
+        raise CatalogError("URL da busca oficial inválida")
+    request = urllib.request.Request(SEARCH_URL, headers={"User-Agent": USER_AGENT})
+    try:
+        with (opener or _default_open)(request, timeout=TIMEOUT_SECONDS) as response:
+            if response.status != 200:
+                raise CatalogError(f"Busca do catálogo: HTTP {response.status}")
+            body = response.read(MAX_PAGE_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        raise CatalogError(f"Busca do catálogo: HTTP {exc.code}") from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise CatalogError("Busca do catálogo inacessível") from exc
+    if len(body) > MAX_PAGE_BYTES:
+        raise CatalogError("Busca do catálogo grande demais")
+    years = sorted({int(value) for value in _DATASET_SLUG.findall(body.decode("utf-8", errors="replace"))})
+    if not years:
+        raise CatalogError("Busca oficial não listou datasets anuais do SI-PNI")
+    return years
+
+
+def discover_all(*, check_files: bool = True, search_opener: Opener | None = None,
+                 page_opener: Opener | None = None, head_opener: Opener | None = None) -> dict:
+    """Discover every currently listed SI-PNI year without hard-coded dates."""
+    years = discover_years(opener=search_opener)
+    return discover(years, check_files=check_files, page_opener=page_opener,
+                    head_opener=head_opener) | {"years_discovered": years}
 
 
 def extract_resources(page: str, year: int) -> list[dict]:

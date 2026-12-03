@@ -21,6 +21,7 @@ from pathlib import Path
 from .opendatasus_catalog import (DATA_HOST, DATA_PATH_PATTERN, USER_AGENT,
                                   _check_url, _default_open)
 from ..persistence.ingest_csv import UFS, ingest_csv, ingest_csv_many
+from ..persistence.ingest_parquet import ingest_parquet_many
 
 
 _ETAG = re.compile(r'^W/"[^"]+"$|^"[^"]+"$')
@@ -77,6 +78,10 @@ def download_competence(entry: dict, staging: Path, *, opener=None,
         digest = _sha256(final)
         final_metadata = (json.loads(final_metadata_path.read_text("utf-8"))
                           if final_metadata_path.exists() else None)
+        if not final_metadata or final_metadata.get("identity") != {
+                "url": url, "content_length": expected, "etag": etag
+        } or final_metadata.get("sha256") != digest:
+            raise ValueError("ZIP existente sem proveniência ou SHA-256 compatível")
         owned = bool(final_metadata and final_metadata.get("identity") == {
             "url": url, "content_length": expected, "etag": etag
         } and final_metadata.get("sha256") == digest and final_metadata.get("created_by_job") is True)
@@ -113,6 +118,11 @@ def download_competence(entry: dict, staging: Path, *, opener=None,
         response = (opener or _default_open)(request, timeout=60)
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise RuntimeError("Falha no download da competência") from exc
+    digest = hashlib.sha256()
+    if resume_at:
+        with partial.open("rb") as existing:
+            while block := existing.read(chunk_size):
+                digest.update(block)
     with response:
         status = getattr(response, "status", None)
         status = response.getcode() if status is None else status
@@ -131,18 +141,19 @@ def download_competence(entry: dict, staging: Path, *, opener=None,
         with partial.open(mode) as output:
             while block := response.read(chunk_size):
                 output.write(block)
+                digest.update(block)
                 if progress:
                     progress(output.tell(), expected)
 
     actual = partial.stat().st_size
     if actual != expected:
         raise RuntimeError(f"Download incompleto: {actual} de {expected} bytes")
+    digest_hex = digest.hexdigest()
     os.replace(partial, final)
     metadata_path.unlink(missing_ok=True)
-    digest = _sha256(final)
-    _write_json(final_metadata_path, {"identity": identity, "sha256": digest,
+    _write_json(final_metadata_path, {"identity": identity, "sha256": digest_hex,
                                       "created_by_job": True})
-    return DownloadedFile(final, digest, actual, True)
+    return DownloadedFile(final, digest_hex, actual, True)
 
 
 def import_competence(entry: dict, staging: Path, *, ufs: list[str],
@@ -172,13 +183,14 @@ def import_competence(entry: dict, staging: Path, *, ufs: list[str],
     # native importer scans it twice for all pending UFs together (validation
     # and persistence) instead of once per UF; custom test/import callbacks
     # retain the single-UF compatibility path.
-    if len(pending_ufs) > 1 and ingest is ingest_csv:
+    if len(pending_ufs) > 1 and ingest in {ingest_csv, ingest_parquet_many}:
         if before_partition:
             for uf in pending_ufs:
                 before_partition(uf)
-        results = ingest_csv_many(downloaded.path, year=year, month=month, ufs=pending_ufs,
-                                  resource_id=resource_id, encoding="latin-1", delimiter=";",
-                                  progress=ingestion_progress)
+        importer = ingest_csv_many if ingest is ingest_csv else ingest_parquet_many
+        results = importer(downloaded.path, year=year, month=month, ufs=pending_ufs,
+                           resource_id=resource_id, progress=ingestion_progress,
+                           **({"source_sha256": downloaded.sha256} if importer is ingest_parquet_many else {}))
         for uf in pending_ufs:
             result = results[uf]
             checkpoint["partitions"][uf] = {
@@ -188,12 +200,17 @@ def import_competence(entry: dict, staging: Path, *, ufs: list[str],
             _write_json(checkpoint_path, checkpoint)
             if partition_completed:
                 partition_completed(uf, result, checkpoint)
-    for uf in pending_ufs if not (len(pending_ufs) > 1 and ingest is ingest_csv) else []:
+    for uf in pending_ufs if not (len(pending_ufs) > 1 and ingest in {ingest_csv, ingest_parquet_many}) else []:
         if before_partition:
             before_partition(uf)
-        result = ingest(downloaded.path, year=year, month=month, uf=uf,
-                        resource_id=resource_id, encoding="latin-1", delimiter=";",
-                        progress=ingestion_progress)
+        if ingest is ingest_parquet_many:
+            result = ingest(downloaded.path, year=year, month=month, ufs=[uf],
+                            resource_id=resource_id, progress=ingestion_progress,
+                            source_sha256=downloaded.sha256)[uf]
+        else:
+            result = ingest(downloaded.path, year=year, month=month, uf=uf,
+                            resource_id=resource_id, encoding="latin-1", delimiter=";",
+                            progress=ingestion_progress)
         if result["status"] != "SUCCESS":
             raise RuntimeError(f"Ingestão de {uf} não terminou com SUCCESS")
         checkpoint["partitions"][uf] = {

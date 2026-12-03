@@ -1,6 +1,8 @@
 # Runs the full suite against a disposable pgvector/PostgreSQL container.
 # Requires Docker Desktop; never connects to a configured persistent database.
 
+param([string[]]$TestPaths = @('tests'))
+
 $ErrorActionPreference = 'Stop'
 $containerName = 'sus-explorer-test-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
 $dbPassword = [Convert]::ToHexString(
@@ -37,6 +39,10 @@ try {
     $env:POSTGRES_DB = 'sus_explorer_test'
     $env:POSTGRES_USER = 'postgres'
     $env:POSTGRES_PASSWORD = $dbPassword
+    foreach ($profile in @('READER', 'INGEST', 'HISTORY', 'MIGRATOR')) {
+        [Environment]::SetEnvironmentVariable("POSTGRES_${profile}_USER", 'postgres', 'Process')
+        [Environment]::SetEnvironmentVariable("POSTGRES_${profile}_PASSWORD", $dbPassword, 'Process')
+    }
     $env:POSTGRES_SSLMODE = 'disable'
     $env:POSTGRES_SCHEMA = 'sus_explorer'
     $env:SUS_EXPLORER_TEST_DB = '1'
@@ -47,8 +53,8 @@ try {
     Write-Output 'Applying versioned migrations'
     & $pythonPath -m sus_explorer.data.persistence.migrate
     if ($LASTEXITCODE -ne 0) { throw 'PostgreSQL migration failed' }
-    Write-Output 'Running full test suite against disposable PostgreSQL'
-    & $pythonPath -m pytest tests -q -rs --tb=short
+    Write-Output 'Running selected tests against disposable PostgreSQL'
+    & $pythonPath -m pytest @TestPaths -q -rs --tb=short
     if ($LASTEXITCODE -ne 0) { throw 'Test suite failed' }
 }
 finally {

@@ -165,14 +165,23 @@ services:
       POSTGRES_SSLMODE: disable
       POSTGRES_TRUSTED_INTERNAL_NETWORK: "1"
       ACQUISITION_STAGING_DIR: /staging
+      PARQUET_DATA_DIR: /data/vacinacao
+      DUCKDB_TEMP_DIRECTORY: /data/duckdb-tmp
+      DUCKDB_MEMORY_LIMIT: ${DUCKDB_MEMORY_LIMIT:-4GB}
+      DUCKDB_THREADS: ${DUCKDB_THREADS:-2}
+      ETL_TRANSFORM_WORKERS: ${ETL_TRANSFORM_WORKERS:-2}
       ACQUISITION_POLL_SECONDS: ${ACQUISITION_POLL_SECONDS:-3}
       ACQUISITION_LEASE_SECONDS: ${ACQUISITION_LEASE_SECONDS:-900}
       ACQUISITION_MAX_CONCURRENT_JOBS: ${ACQUISITION_MAX_CONCURRENT_JOBS:-1}
       ACQUISITION_MIN_FREE_GIB: ${ACQUISITION_MIN_FREE_GIB:-8}
       ACQUISITION_DELETE_STAGING_AFTER_SUCCESS: ${ACQUISITION_DELETE_STAGING_AFTER_SUCCESS:-1}
+      HISTORICAL_POPULATION_ENABLED: ${HISTORICAL_POPULATION_ENABLED:-0}
+      HISTORICAL_POPULATION_DISCOVERY_SECONDS: ${HISTORICAL_POPULATION_DISCOVERY_SECONDS:-900}
       POSTGRES_INGEST_STATEMENT_TIMEOUT_MS: ${POSTGRES_INGEST_STATEMENT_TIMEOUT_MS:-300000}
     volumes:
-      - ${ACQUISITION_STAGING_DIR:-./.staging}:/staging
+      - ${ACQUISITION_STAGING_DIR:-D:/SUS-Explorer/staging}:/staging
+      - ${PARQUET_DATA_DIR:-D:/sus-explorer-data/vacinacao}:/data/vacinacao
+      - ${DUCKDB_TEMP_DIRECTORY:-D:/sus-explorer-data/duckdb-tmp}:/data/duckdb-tmp
     mem_limit: ${ACQUISITION_WORKER_MEMORY_LIMIT:-2g}
     command: ["python", "-m", "sus_explorer.acquisition_worker"]
 
@@ -208,6 +217,10 @@ services:
       OPEN_DATA_SUS_API_MAX_PAGES: ${OPEN_DATA_SUS_API_MAX_PAGES:-10}
       OPEN_DATA_SUS_API_TIMEOUT_SECONDS: ${OPEN_DATA_SUS_API_TIMEOUT_SECONDS:-30}
       ACQUISITION_STAGING_DIR: /staging
+      PARQUET_DATA_DIR: /data/vacinacao
+      DUCKDB_TEMP_DIRECTORY: /data/duckdb-tmp
+      DUCKDB_MEMORY_LIMIT: ${DUCKDB_MEMORY_LIMIT:-4GB}
+      DUCKDB_THREADS: ${DUCKDB_THREADS:-2}
       OLLAMA_BASE_URL: http://ollama:11434
       OLLAMA_TRUSTED_INTERNAL_NETWORK: "1"
       OLLAMA_CHAT_MODEL: ${OLLAMA_CHAT_MODEL:-qwen3:4b-instruct-2507-q4_K_M}
@@ -229,7 +242,9 @@ services:
     ports:
       - "127.0.0.1:8501:8501"
     volumes:
-      - ${ACQUISITION_STAGING_DIR:-./.staging}:/staging:ro
+      - ${ACQUISITION_STAGING_DIR:-D:/SUS-Explorer/staging}:/staging:ro
+      - ${PARQUET_DATA_DIR:-D:/sus-explorer-data/vacinacao}:/data/vacinacao:ro
+      - ${DUCKDB_TEMP_DIRECTORY:-D:/sus-explorer-data/duckdb-tmp}:/data/duckdb-tmp
     command:
       - streamlit
       - run
