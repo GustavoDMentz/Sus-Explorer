@@ -29,6 +29,13 @@ def entry(content):
             "content_length": len(content), "etag": '"snapshot-1"'}
 
 
+def mark_existing(path, content):
+    path.with_name(path.name + ".download.json").write_text(json.dumps({
+        "identity": {"url": URL, "content_length": len(content), "etag": '"snapshot-1"'},
+        "sha256": hashlib.sha256(content).hexdigest(), "created_by_job": False,
+    }), "utf-8")
+
+
 def test_download_resumes_matching_partial_and_hashes_result(tmp_path):
     content = b"0123456789"
     partial = tmp_path / "vacinacao_jan_2026_csv.zip.part"
@@ -56,6 +63,7 @@ def test_existing_zip_is_never_owned_or_deleted(tmp_path):
     content = b"existing source"
     path = tmp_path / "vacinacao_jan_2026_csv.zip"
     path.write_bytes(content)
+    mark_existing(path, content)
     calls = []
 
     def ingest(source, **kwargs):
@@ -73,6 +81,7 @@ def test_checkpoint_skips_reconciled_partitions_on_retry(tmp_path):
     content = b"source"
     path = tmp_path / "vacinacao_jan_2026_csv.zip"
     path.write_bytes(content)
+    mark_existing(path, content)
     checkpoint_path = tmp_path / "import-2026-01.json"
     checkpoint_path.write_text(json.dumps({
         "year": 2026, "month": 1,
@@ -128,6 +137,7 @@ def test_import_forwards_ingestion_progress_callback(tmp_path):
     content = b"existing source"
     path = tmp_path / "vacinacao_jan_2026_csv.zip"
     path.write_bytes(content)
+    mark_existing(path, content)
     progress = []
 
     def ingest(_source, **kwargs):
@@ -144,6 +154,7 @@ def test_multiple_ufs_use_the_single_competence_importer(tmp_path, monkeypatch):
     content = b"existing source"
     path = tmp_path / "vacinacao_jan_2026_csv.zip"
     path.write_bytes(content)
+    mark_existing(path, content)
     calls = []
 
     def many(source, **kwargs):

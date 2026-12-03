@@ -10,7 +10,9 @@ from pathlib import Path
 
 from .acquisition_jobs import AcquisitionJobs, ingest_jobs
 from .data.remote.incremental_import import import_competence
+from .data.persistence.ingest_parquet import ingest_parquet_many
 from .data.remote.opendatasus_catalog import discover
+from .historical_population import enqueue_next
 from .operational_logging import JsonlRunLogger
 
 
@@ -53,6 +55,8 @@ class AcquisitionWorker:
         # the default long-ingestion statement timeout.
         self.lease_seconds = _integer("ACQUISITION_LEASE_SECONDS", 900, 10, 3600)
         self.minimum_free_gib = _integer("ACQUISITION_MIN_FREE_GIB", 8, 1, 1024)
+        self.historical_discovery_seconds = _integer("HISTORICAL_POPULATION_DISCOVERY_SECONDS", 900, 30, 86400)
+        self._next_historical_discovery_at = 0.0
         self.delete_after_success = os.getenv("ACQUISITION_DELETE_STAGING_AFTER_SUCCESS", "1") == "1"
         self.log = JsonlRunLogger("acquisition-worker")
 
@@ -75,6 +79,17 @@ class AcquisitionWorker:
             self.jobs.cancel_queued()
             job = self.jobs.claim(worker_id=self.worker_id, lease_seconds=self.lease_seconds)
             if not job:
+                # The explicit national-population authorization is gated by a
+                # reconciled May/2026 benchmark.  The refiller enqueues only
+                # one official resource; this worker will claim it on its next
+                # loop, preserving one-ZIP-at-a-time storage bounds.
+                if (os.getenv("HISTORICAL_POPULATION_ENABLED", "0") == "1"
+                        and time.monotonic() >= self._next_historical_discovery_at):
+                    self._next_historical_discovery_at = time.monotonic() + self.historical_discovery_seconds
+                    try:
+                        return enqueue_next(self.jobs) is not None
+                    except Exception as exc:
+                        self.log.exception("historical_population_refill_failed", exc)
                 return False
             self._run(job)
             return True
@@ -129,6 +144,7 @@ class AcquisitionWorker:
                     completed_bytes += size
                     continue
                 last_progress = -16 * 1024 * 1024
+                source_rows_current = 0
 
                 def download_progress(received, total, *, completed=completed_bytes):
                     nonlocal last_progress
@@ -146,32 +162,36 @@ class AcquisitionWorker:
                                      records_processed=processed, records_persisted=persisted,
                                      checkpoints=checkpoints)
 
-                def ingestion_progress(_rows_seen):
-                    # Ingestion is synchronous and atomic per UF. Renewing here
-                    # prevents a second worker from taking a healthy live job.
+                def ingestion_progress(rows_seen):
+                    nonlocal source_rows_current
+                    source_rows_current = rows_seen
+                    # Rows are counted during the CSV pass. Persisted rows stay
+                    # at the last committed value until reconciliation succeeds.
                     self._control(job_id)
                     self.jobs.update(job_id, status="IMPORTING", lease_seconds=self.lease_seconds,
                                      bytes_received=completed_bytes + size,
-                                     records_processed=processed, records_persisted=persisted,
-                                     checkpoints=checkpoints)
+                                     records_processed=processed + rows_seen,
+                                     records_persisted=persisted, checkpoints=checkpoints)
 
                 def partition_completed(uf, result, checkpoint):
                     nonlocal processed, persisted
-                    processed += result["records_received"]
                     persisted += result["records_inserted"] + result["records_updated"]
                     checkpoints[competence_key] = checkpoint
                     self.jobs.update(job_id, status="IMPORTING", lease_seconds=self.lease_seconds,
                                      bytes_received=completed_bytes + size,
-                                     records_processed=processed, records_persisted=persisted,
+                                     records_processed=processed + source_rows_current,
+                                     records_persisted=persisted,
                                      checkpoints=checkpoints)
 
                 checkpoint = import_competence(
                     entry, staging, ufs=groups[(entry["year"], entry["month"])],
+                    ingest=ingest_parquet_many,
                     delete_after_success=self.delete_after_success, download_progress=download_progress,
                     before_partition=before_partition, partition_completed=partition_completed,
                     ingestion_progress=ingestion_progress,
                 )
                 checkpoints[competence_key] = checkpoint
+                processed += source_rows_current
                 completed_bytes += size
             self.jobs.update(job_id, status="VALIDATING", lease_seconds=self.lease_seconds,
                              bytes_received=completed_bytes, records_processed=processed,
