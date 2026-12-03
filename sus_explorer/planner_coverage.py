@@ -55,12 +55,12 @@ def uncovered_constraints(question: str, plan: QueryPlan) -> list[str]:
     missing: list[str] = []
     if periods:
         if plan.operation in ("timeseries", "temporal"):
-            if any(not (plan.start_year, plan.start_month, plan.end_year, plan.end_month)):
+            if not all((plan.start_year, plan.start_month, plan.end_year, plan.end_month)):
                 missing.append("período")
             else:
                 start = (plan.start_year, plan.start_month)
                 end = (plan.end_year, plan.end_month)
-                if any(not start <= period <= end for period in periods):
+                if any(not start <= period <= end for period in periods) or start != min(periods) or end != max(periods):
                     missing.append("período")
         elif len(periods) != 1 or (plan.year, plan.month) != next(iter(periods)):
             missing.append("período")

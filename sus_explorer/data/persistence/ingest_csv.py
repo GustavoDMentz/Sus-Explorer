@@ -71,6 +71,24 @@ def _snapshot(path: Path, *, encoding: str, delimiter: str,
     return {"sha256": digest, "rows": count}
 
 
+def snapshot_by_uf(path: Path, *, encoding: str, delimiter: str, ufs: list[str],
+                   zip_member: str | None = None) -> dict:
+    """Validate one archive and count several UFs in a single decompression pass."""
+    selected = set(ufs)
+    digest = _hash_file(path)
+    counts = {uf: 0 for uf in selected}
+    with _open_reader(path, encoding=encoding, delimiter=delimiter, zip_member=zip_member) as reader:
+        if not reader.fieldnames or len(reader.fieldnames) != len(set(reader.fieldnames)) or REQUIRED - set(reader.fieldnames):
+            raise ValueError("CSV sem colunas obrigatórias ou com cabeçalhos duplicados")
+        for row in reader:
+            uf = row.get("sg_uf_estabelecimento")
+            if uf in counts:
+                counts[uf] += 1
+    if _hash_file(path) != digest:
+        raise ValueError("Arquivo CSV/ZIP mudou durante a leitura de validação")
+    return {"sha256": digest, "rows": counts}
+
+
 def _counts(db, run_id, source, resource_id):
     allow_long_ingestion_statement(db)
     return db.execute("""SELECT
@@ -205,6 +223,117 @@ def ingest_csv(path: Path, *, year: int, month: int, uf: str, resource_id: str,
                 db.commit()
             except Exception:
                 db.rollback()
+        if own_connection:
+            db.close()
+
+
+def ingest_csv_many(path: Path, *, year: int, month: int, ufs: list[str], resource_id: str,
+                    encoding: str = "latin-1", delimiter: str = ";", batch_size: int = 1000,
+                    connection=None, progress=None) -> dict[str, dict]:
+    """Ingest selected UFs with two archive passes, rather than two per UF.
+
+    The first pass validates the schema and counts each selected UF.  The
+    second pass routes rows into bounded per-UF batches and persists all open
+    partitions in one transaction, so readers never see a partly refreshed
+    competence.  It intentionally retains the same raw identities, revisions,
+    source hash and reconciliation checks as :func:`ingest_csv`.
+    """
+    selected = sorted(set(ufs))
+    if len(selected) < 2 or any(uf not in UFS for uf in selected):
+        raise ValueError("Lista de UFs inválida para ingestão conjunta")
+    if not 1 <= batch_size <= 10000:
+        raise ValueError("Lote inválido")
+    path = path.resolve(strict=True)
+    snapshot = snapshot_by_uf(path, encoding=encoding, delimiter=delimiter, ufs=selected)
+    source = "opendatasus-csv"
+    own_connection = connection is None
+    db = connection or connect_ingest()
+    locks: list[str] = []
+    runs = IngestionRunRepository(db)
+    pending: dict[str, tuple[str, dict, dict]] = {}
+    try:
+        for uf in selected:
+            resource = f"{resource_id}/ano={year}/mes={month:02d}/uf={uf}"
+            acquired = db.execute("SELECT pg_try_advisory_lock(91627135, hashtext(%s)) AS acquired", (resource,)).fetchone()["acquired"]
+            if not acquired:
+                raise RuntimeError("Outra ingestão ocupa uma partição da competência")
+            locks.append(resource)
+            partition = f"ano={year}/mes={month:02d}/uf={uf}"
+            metadata = {"partition": partition, "source_sha256": snapshot["sha256"],
+                        "source_rows": snapshot["rows"][uf], "identity_column": "co_documento",
+                        "schema_version": 2, "source_filename": path.name,
+                        "payload_allowlist_version": PAYLOAD_ALLOWLIST_VERSION,
+                        "snapshot_id": f"{resource}@{snapshot['sha256'][:16]}"}
+            latest = db.execute("""SELECT * FROM datasus_ingestion_runs
+                WHERE source=%s AND resource_type='immunization' AND source_resource_id=%s
+                ORDER BY id DESC LIMIT 1""", (source, resource)).fetchone()
+            if latest and latest["status"] == "SUCCESS" and latest["metadata"] == metadata:
+                pending[uf] = (resource, metadata, latest)
+            else:
+                pending[uf] = (resource, metadata, runs.start(source=source, resource_type="immunization",
+                                                               source_resource_id=resource, metadata=metadata))
+        db.commit()
+        active = {uf: item for uf, item in pending.items() if item[2]["status"] == "RUNNING"}
+        if active:
+            persisted = OperationalPersistence(db)
+            seen = {uf: 0 for uf in active}
+            fetched_at = datetime.now(timezone.utc)
+            buffers = {uf: [] for uf in active}
+
+            def flush(uf: str):
+                for row in buffers[uf]:
+                    key, payload, projection = project(row, uf)
+                    if projection.application_date.year != year or projection.application_date.month != month:
+                        raise ValueError("Data de vacinação fora da competência selecionada")
+                    persisted.save_immunization(source=source, resource_type="immunization",
+                        source_resource_id=active[uf][0], record_key=key, external_id=key,
+                        payload=payload, fetched_at=fetched_at, ingestion_run_id=active[uf][2]["id"], projection=projection)
+                    seen[uf] += 1
+                buffers[uf].clear()
+                if progress:
+                    progress(sum(seen.values()))
+
+            with db.transaction():
+                with _open_reader(path, encoding=encoding, delimiter=delimiter) as reader:
+                    for row in reader:
+                        uf = row.get("sg_uf_estabelecimento")
+                        if uf in active:
+                            buffers[uf].append(row)
+                            if len(buffers[uf]) >= batch_size:
+                                flush(uf)
+                for uf in active:
+                    flush(uf)
+                if _hash_file(path) != snapshot["sha256"]:
+                    raise ValueError("Arquivo CSV mudou durante a ingestão")
+                for uf, (resource, _metadata, run) in active.items():
+                    counts = _counts(db, run["id"], source, resource)
+                    expected = snapshot["rows"][uf]
+                    if seen[uf] != expected or counts["observed"] != counts["projected"] or counts["observed"] != expected or counts["raw_count"] < counts["observed"]:
+                        raise ValueError("Contagens da importação não conferem")
+                    runs.finish(run["id"], status="SUCCESS", records_received=expected,
+                                records_inserted=counts["inserted"], records_updated=counts["updated"])
+        return {uf: item[2] for uf, item in pending.items()}
+    except Exception as exc:
+        db.rollback()
+        for _uf, (resource, _metadata, run) in pending.items():
+            if run.get("status") == "RUNNING":
+                try:
+                    counts = _counts(db, run["id"], source, resource)
+                    runs.finish(run["id"], status="FAILED", records_received=counts["observed"],
+                                records_inserted=counts["inserted"], records_updated=counts["updated"],
+                                error_summary="CSV competence ingestion failed: " + type(exc).__name__)
+                    db.commit()
+                except Exception:
+                    db.rollback()
+        raise
+    finally:
+        for resource in locks:
+            try:
+                db.execute("SELECT pg_advisory_unlock(91627135, hashtext(%s))", (resource,))
+            except Exception:
+                db.rollback()
+        if locks:
+            db.commit()
         if own_connection:
             db.close()
 

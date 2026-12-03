@@ -310,7 +310,7 @@ def render_monthly(payload, question='', comparison_executor=None):
         st.caption('O padrão pode ser compatível com uma dinâmica sazonal de vacinação, mas os dados de doses aplicadas, isoladamente, não permitem atribuir as mudanças à campanha nem confirmar sazonalidade.')
     st.caption('Descrição dos volumes observados; não demonstra causalidade, cobertura vacinal ou significância estatística.')
 
-    with st.expander('Detalhes científicos · tabela exata, diferenças e proveniência'):
+    with st.expander('Detalhes científicos · tabela exata e proveniência'):
         table = monthly_table(result)
         classes = {column: ('DIRECT' if '(DIRECT)' in column else 'DERIVED')
                    for column in table.columns if '(DIRECT)' in column or '(DERIVED)' in column}
@@ -326,16 +326,18 @@ def render_monthly(payload, question='', comparison_executor=None):
         for warning in result.get('warnings', []):
             st.warning(warning)
         st.download_button('Baixar tabela CSV', table.to_csv(index=False).encode('utf-8-sig'), 'sus_explorer_mensal.csv', 'text/csv', on_click='ignore')
-        st.download_button('Baixar resultado e proveniência JSON', json.dumps(payload, ensure_ascii=False, indent=2), 'sus_explorer_resultado.json', 'application/json', on_click='ignore')
-        st.json(payload.get('plan', {}))
-        st.json(payload['result'])  # source result, not presentation placeholders
 
 
 def render_document_sources(payload):
     if payload.get('sources'):
         with st.expander('Fontes documentais consultadas'):
             for source in payload['sources']:
-                st.write(strip_remote_images(f"{source['title']} · {source['reference']} · trecho {source['chunkIndex']} · similaridade {source['score']:.3f}"))
+                label = source['title']
+                if source.get('organization'):
+                    label += " · " + source['organization']
+                if source.get('reference'):
+                    label += " · " + source['reference']
+                st.write(strip_remote_images(label))
 
 
 def render_result(payload, question='', comparison_executor=None):
@@ -381,9 +383,5 @@ def render_result(payload, question='', comparison_executor=None):
     render_document_sources(payload)
     for warning in result.get('warnings', []):
         st.warning(warning)
-    st.download_button('Baixar resultado e proveniência JSON', json.dumps(payload, ensure_ascii=False, indent=2),
-                       'sus_explorer_resultado.json', 'application/json', on_click='ignore')
-    with st.expander('Plano, resultado e proveniência verificável'):
-        st.caption(f"Operação: {operation} · Partições: {origin.get('partitions_consulted', '—')} · Tempo de origem: {origin.get('elapsed_seconds', '—')} s")
-        st.json(payload.get('plan', {}))
-        st.json(result)
+    with st.expander('Detalhes e proveniência verificável'):
+        st.caption('Os valores exibidos foram calculados a partir dos registros oficiais e dos filtros apresentados nesta consulta.')

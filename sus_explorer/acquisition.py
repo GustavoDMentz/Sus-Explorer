@@ -6,6 +6,7 @@ import re
 import shutil
 from pathlib import Path
 
+from .availability import official_catalogue
 from .data.remote.opendatasus_catalog import discover
 from .query_result import months
 
@@ -72,7 +73,19 @@ def estimate_acquisition(partitions: list[str]) -> dict:
             raise ValueError("Partição de aquisição inválida")
         year, month = int(match.group(1)), int(match.group(2))
         parsed.append((year, month, label))
-    manifest = discover(sorted({year for year, _, _ in parsed}), check_files=True)
+    years = sorted({year for year, _, _ in parsed})
+    manifests = [official_catalogue(year, discover_catalogue=discover) for year in years]
+    errors = {}
+    for item in manifests:
+        reported = item.get("errors", {})
+        if isinstance(reported, dict):
+            errors.update(reported)
+        elif reported:  # compatibility with early callers that returned a list
+            errors.update({str(index): str(value) for index, value in enumerate(reported)})
+    manifest = {
+        "errors": errors,
+        "competences": [row for item in manifests for row in item["competences"]],
+    }
     entries = {(row["year"], row["month"]): row for row in manifest["competences"]}
     rows = []
     for year, month, label in parsed:
@@ -94,10 +107,15 @@ def estimate_acquisition(partitions: list[str]) -> dict:
         margin_gib = 8
     max_zip = max(sizes, default=0)
     retain_sources = os.getenv("ACQUISITION_DELETE_STAGING_AFTER_SUCCESS", "1") != "1"
-    minimum_staging = ((sum(sizes) + max_zip) if retain_sources else max_zip * 2)
+    # The downloader writes a single ``.part`` and atomically renames it to
+    # the final ZIP.  It never needs a complete partial *and* final copy of
+    # the same resource.  CSV members are read from the archive, not extracted.
+    source_storage = sum(sizes) if retain_sources else max_zip
+    minimum_staging = source_storage
     minimum_staging += max(1, margin_gib) * 1024 ** 3
     return {"rows": rows, "catalog_errors": manifest["errors"], "known_compressed_bytes": sum(sizes),
             "max_single_compressed_bytes": max_zip,
+            "source_storage_bytes": source_storage,
             "minimum_staging_bytes": minimum_staging,
             "retains_staging_sources": retain_sources,
             "partitions": sorted({label for _, _, label in parsed})}

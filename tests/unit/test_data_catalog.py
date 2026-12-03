@@ -18,10 +18,11 @@ def test_catalog_reports_completed_partition_and_absence():
                    "finished_at": datetime(2026, 5, 12, tzinfo=timezone.utc)}])
     result = inspect_competencies(uf="RS", year=2026, connect_db=lambda: db)
     assert len(result["rows"]) == 12
-    assert result["rows"][4] == {"Mês": "05/2026", "Situação": "Disponível",
-        "Registros": 9, "Execução": 7, "Última ingestão (UTC)": "2026-05-12T00:00:00+00:00"}
-    assert result["rows"][0]["Situação"] == "Não encontrada"
-    assert result["rows"][0]["Registros"] is None
+    assert result["rows"][4]["Período"] == "05/2026"
+    assert result["rows"][4]["Disponibilidade local"] == "Dados disponíveis e reconciliados"
+    assert result["rows"][4]["Registros locais"] == 9
+    assert result["rows"][0]["Disponibilidade local"] == "Dados não adquiridos"
+    assert result["rows"][0]["Registros locais"] is None
 
 
 def test_incomplete_partition_is_not_available():
@@ -29,8 +30,8 @@ def test_incomplete_partition_is_not_available():
                    "metadata": {"partition": "ano=2026/mes=05/uf=RS", "source_rows": 9},
                    "finished_at": datetime(2026, 5, 12, tzinfo=timezone.utc)}])
     result = inspect_competencies(uf="RS", year=2026, connect_db=lambda: db)
-    assert result["rows"][4]["Situação"] == "Incompleta"
-    assert result["rows"][4]["Registros"] is None
+    assert result["rows"][4]["Disponibilidade local"] == "Dados adquiridos e processados parcialmente"
+    assert result["rows"][4]["Registros locais"] == 8
 
 
 @pytest.mark.parametrize("uf,year", [("R", 2026), ("rs", 2026), ("RS", 1999), ("RS", 2101)])

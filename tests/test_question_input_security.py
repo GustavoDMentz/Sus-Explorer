@@ -29,5 +29,5 @@ def test_accept_boundary_size_before_planning():
 
     explorer = object.__new__(SUSExplorer)
     explorer.llm = FakeLLM()
-    with pytest.raises(PlannerReached):
-        explorer.ask("x" * 4096)
+    response = explorer.ask("x" * 4096)
+    assert response["failure"]["stage"] == "planning"

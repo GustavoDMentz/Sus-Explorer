@@ -206,5 +206,4 @@ class QueryPlan(BaseModel):
 
         if self.operation is None:
             raise ValueError("Plano ready exige operation.")
-
         return self

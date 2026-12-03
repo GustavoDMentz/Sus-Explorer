@@ -58,8 +58,8 @@ def test_failed_execution_attempt_is_recorded_without_question(monkeypatch):
     service.executor.execute.side_effect = RuntimeError("R2 offline")
     recorded = []
     monkeypatch.setattr(module, "record_query", lambda **kwargs: recorded.append(kwargs))
-    with pytest.raises(RuntimeError, match="R2 offline"):
-        service.ask("Pergunta com possível dado pessoal")
+    response = service.ask("Pergunta com possível dado pessoal")
+    assert response["failure"]["stage"] == "sql"
     assert len(recorded) == 1
     assert recorded[0]["status"] == "FAILED"
     assert recorded[0]["executor"] == "unknown"

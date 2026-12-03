@@ -98,8 +98,15 @@ def test_generated_citation_must_be_one_of_the_retrieved_hits():
              "original_reference": "guia.md", "content": "Evidência."}]
     diagnostics = {}
     answer = answer_with_context(client, "Pergunta", {}, hits, diagnostics)
-    assert "validação literal das referências" in answer
+    assert answer == INSUFFICIENT_CONTEXT
     assert diagnostics["fallback_reason"] == "citation_or_response_validation_failed"
+
+
+def test_public_health_question_does_not_match_product_document_domain():
+    from sus_explorer.document_catalog import documentary_domain, profile_for
+    from pathlib import Path
+    assert documentary_domain("O que é o SUS e quais leis o regulamentam?") == "public_health"
+    assert profile_for(Path("docs/architecture.md"))["domain"] == "product"
 
 
 def test_synthesis_rejects_numeric_or_technical_literals_absent_from_evidence():
