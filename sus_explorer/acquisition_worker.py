@@ -102,10 +102,11 @@ class AcquisitionWorker:
             staging = _staging()
             free = shutil.disk_usage(staging).free
             largest = max(entry["content_length"] for entry in selected)
-            # With cleanup enabled there is one final ZIP plus one resumable
-            # partial file. Keeping sources deliberately requires room for all
-            # final ZIPs and the next partial file.
-            source_reserve = largest * 2 if self.delete_after_success else expected + largest
+            # A download uses one .part and atomically renames it to the final
+            # ZIP; no extracted CSV, or duplicate complete ZIP, is created.
+            # Retaining sources needs all selected ZIPs; cleanup needs only the
+            # largest current ZIP.
+            source_reserve = largest if self.delete_after_success else expected
             required = source_reserve + self.minimum_free_gib * 1024 ** 3
             if free < required:
                 raise RuntimeError("Espaço insuficiente no staging para ZIP, parcial e margem operacional")

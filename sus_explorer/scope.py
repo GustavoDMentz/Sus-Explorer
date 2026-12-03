@@ -15,7 +15,7 @@ _UNSUPPORTED = (
     (re.compile(r"\b(?:numero|quantidade|total)\s+de\s+atendimentos?\b"),
      "quantidade de atendimentos"),
     (re.compile(r"\bcobertura\s+vacinal\b"), "cobertura vacinal"),
-    (re.compile(r"\b(?:mortes?|obitos?|eventos?\s+adversos?)\b"),
+    (re.compile(r"\b(?:mort(?:e|es)|morr\w*|obitos?|eventos?\s+adversos?)\b"),
      "óbitos ou eventos adversos"),
     # Input is accent-folded before matching: "serão aplicadas" becomes
     # "serao aplicadas".  Match complete verbal stems, not a prefix followed

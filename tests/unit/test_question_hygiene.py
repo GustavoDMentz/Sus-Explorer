@@ -24,15 +24,15 @@ def explorer():
 
 def test_zero_width_and_control_characters_are_removed_before_planning():
     ex = explorer()
-    with pytest.raises(StopHere):
-        ex.ask("Quantas​ doses\x00 no RS?")
+    response = ex.ask("Quantas​ doses\x00 no RS?")
+    assert response["failure"]["stage"] == "planning"
     assert ex.llm.seen == "Quantas doses no RS?"
 
 
 def test_nfkc_folds_lookalikes():
     ex = explorer()
-    with pytest.raises(StopHere):
-        ex.ask("ＲＳ")  # fullwidth
+    response = ex.ask("ＲＳ")  # fullwidth
+    assert response["failure"]["stage"] == "planning"
     assert ex.llm.seen == "RS"
 
 

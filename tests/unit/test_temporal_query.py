@@ -398,5 +398,5 @@ def test_service_failure_never_explains_an_unavailable_result():
     backend.timeseries = fail
     explorer.pni = backend
     explorer.llm = SimpleNamespace(plan=lambda _: plan(), answer=lambda *_: pytest.fail("must not explain failure"))
-    with pytest.raises(TemporalQueryError):
-        explorer.ask("Aceleração no RS de janeiro a junho de 2026")
+    response = explorer.ask("Aceleração no RS de janeiro a junho de 2026")
+    assert response["failure"]["stage"] == "sql"

@@ -118,7 +118,7 @@ def test_service_configuration_failure_is_visible_without_stale_result(monkeypat
         at.text_area[0].set_value('Quantas doses no RS em maio de 2026?')
         at.button[0].click().run()
         assert not at.exception
-        assert at.error[0].value == 'Não foi possível concluir a consulta. Confira a configuração e tente novamente.'
+        assert at.error[0].value == 'Não foi possível concluir a consulta. Tente novamente.'
         assert 'query_result' not in at.session_state
         assert 'POSTGRES_PASSWORD' not in at.error[0].value
     finally:
@@ -136,8 +136,9 @@ def test_source_tab_uses_analytical_executor_even_when_history_is_saved():
     at.run()
     assert not at.exception
     text = ' '.join(item.value for item in at.markdown)
-    assert 'PostgreSQL' in text
-    assert 'Histórico operacional salvo no PostgreSQL' in ' '.join(
+    assert 'PostgreSQL' not in text
+    assert 'Registros oficiais SI-PNI' in text
+    assert 'consulta foi registrada no histórico analítico' in ' '.join(
         item.value for item in at.caption
     )
 

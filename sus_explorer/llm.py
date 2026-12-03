@@ -10,6 +10,8 @@ from .ollama import OllamaClient
 from .operational_logging import redact
 from .schemas import QueryPlan
 from .planner_coverage import require_covered_plan
+from .geography import resolve_plan_geography
+from .semantic_normalizer import normalize_plan
 
 
 PLANNER = """
@@ -94,7 +96,8 @@ ANÁLISE TEMPORAL DERIVADA:
   Comparações com anos não adjacentes não são YoY e exigem esclarecimento.
   "ao longo de 2026" representa janeiro a dezembro de 2026, sem observações extras.
   "está acelerando?" sem período exige esclarecimento; nunca escolha meses recentes.
-- UF é obrigatória, mesmo se município foi citado. Não deduza UF por geografia.
+- Quando houver município, informe municipality_name. O sistema validará o município
+  no catálogo oficial antes de pedir UF; não invente código ou UF.
 - Vacina textual explícita usa vaccine_text; não invente vaccine_code.
 - INTEGRIDADE SEMÂNTICA: cada restrição explícita (período, local, vacina,
   sexo, idade, dose, fabricante, agrupamento ou comparação) deve estar
@@ -271,7 +274,7 @@ class OllamaAnalyst:
             deterministic = deterministic_plan(q)
             if deterministic is not None:
                 self.last_planner_source = "regex"
-                return require_covered_plan(q, deterministic)
+                return require_covered_plan(q, resolve_plan_geography(normalize_plan(q, deterministic)))
         # A single JSON-mode retry escapes a failing constrained decoder/SDK
         # parse. It receives only the same question and public plan contract,
         # never generated garbage, query results or source data.
@@ -279,6 +282,8 @@ class OllamaAnalyst:
             try:
                 plan = apply_whole_year_interval(q, self._plan_attempt(q, structured=structured))
                 # Always applied: a city/UF contradiction must ask, not guess.
+                plan = normalize_plan(q, plan)
+                plan = resolve_plan_geography(plan)
                 plan = guard_explicit_geography(q, plan)
                 plan = require_covered_plan(q, plan)
                 self.last_planner_source = "ollama"

@@ -10,6 +10,7 @@ from uuid import uuid4
 from .llm import OllamaAnalyst
 from .rag import (KnowledgeStore, answer_with_context, is_document_only,
                   select_context_hits, needs_document_context)
+from .document_catalog import documentary_domain
 from .data_provider import DataProviderRouter
 from .query_history import record_query, safe_provenance, event, observe_result
 from .schemas import DAILY_QUERY_UNSUPPORTED
@@ -51,6 +52,12 @@ def humanize_fields(fields: list[str]) -> list[str]:
         FIELD_LABELS.get(field, field)
         for field in fields
     ]
+
+
+def _document_section(content: str) -> str | None:
+    """Expose a human section label, never the internal chunk identifier."""
+    match = re.search(r"^#{1,6}\s+(.+)$", content, re.MULTILINE)
+    return match.group(1).strip() if match else None
 
 
 class SUSExplorer:
@@ -128,19 +135,27 @@ class SUSExplorer:
         if is_document_only(question):
             try:
                 diagnostics = {"intent": "document", "routing": "document_router"}
+                domain = documentary_domain(question)
                 search = getattr(self.knowledge, "search_with_diagnostics", None)
                 retrieval_started = time.perf_counter()
                 if search:
-                    hits, retrieval_diagnostics = search(question)
-                    diagnostics.update(retrieval_diagnostics)
+                    try:
+                        hits, retrieval_diagnostics = search(question, metadata={"domain": domain})
+                    except TypeError:  # compatibility with constrained test/adaptor stores
+                        hits, retrieval_diagnostics = search(question)
+                    diagnostics.update(retrieval_diagnostics, documentary_domain=domain)
                 else:
-                    hits = self.knowledge.search(question)
-                    diagnostics.update(candidate_count=len(hits), accepted_count=len(hits))
+                    try:
+                        hits = self.knowledge.search(question, metadata={"domain": domain})
+                    except TypeError:
+                        hits = self.knowledge.search(question)
+                    diagnostics.update(candidate_count=len(hits), accepted_count=len(hits), documentary_domain=domain)
                 elapsed("retrieval_ms", retrieval_started)
                 context_hits = select_context_hits(hits, diagnostics)
                 diagnostics["context_chunk_count"] = len(context_hits)
                 generation_started = time.perf_counter()
-                answer = answer_with_context(self.llm.client, question, {}, context_hits, diagnostics)
+                answer = answer_with_context(self.llm.client, question, {}, context_hits, diagnostics,
+                                             synthesize=True)
                 elapsed("generation_ms", generation_started)
                 diagnostics["total_ms"] = int((time.perf_counter() - request_started) * 1000)
             except Exception as exc:
@@ -163,7 +178,9 @@ class SUSExplorer:
                 "sources": [{
                     "documentId": hit["document_id"],
                     "citationId": f"{hit['original_reference']}#chunk-{hit['chunk_index']}",
-                    "title": hit["title"], "reference": hit["original_reference"],
+                    "title": hit.get("display_title", hit["title"]), "reference": hit.get("reference_url"),
+                    "organization": hit.get("organization"),
+                    "section": _document_section(hit.get("content", "")),
                     "chunkIndex": hit["chunk_index"], "score": hit["score"],
                 } for hit in context_hits],
                 "history_status": "disabled",
@@ -249,10 +266,16 @@ class SUSExplorer:
             if knowledge is not None and document_context_requested:
                 search = getattr(knowledge, "search_with_diagnostics", None)
                 if search:
-                    hits, retrieval_diagnostics = search(question)
+                    try:
+                        hits, retrieval_diagnostics = search(question, metadata={"domain": "product"})
+                    except TypeError:
+                        hits, retrieval_diagnostics = search(question)
                     diagnostics.update(retrieval_diagnostics)
                 else:
-                    hits = knowledge.search(question)
+                    try:
+                        hits = knowledge.search(question, metadata={"domain": "product"})
+                    except TypeError:
+                        hits = knowledge.search(question)
                     diagnostics.update(candidate_count=len(hits), accepted_count=len(hits))
             else:
                 hits = []
@@ -321,8 +344,8 @@ class SUSExplorer:
             "result": result.model_dump(),
             "answer": answer,
             **({"rag_diagnostics": diagnostics} if document_context_requested else {}),
-            "sources": [{"documentId": h["document_id"], "citationId": f"{h['original_reference']}#chunk-{h['chunk_index']}", "title": h["title"],
-                         "reference": h["original_reference"], "chunkIndex": h["chunk_index"],
+            "sources": [{"documentId": h["document_id"], "citationId": f"{h['original_reference']}#chunk-{h['chunk_index']}", "title": h.get("display_title", h["title"]),
+                         "reference": h.get("reference_url"), "organization": h.get("organization"), "chunkIndex": h["chunk_index"],
                          "score": h["score"]} for h in context_hits],
             "query_id": str(query_id),
             "history_status": history_status,
@@ -347,6 +370,8 @@ class SUSExplorer:
             # year=2024, month=None significa o ano inteiro.
             if plan.year is None:
                 missing.append("year")
+            if plan.operation == "group" and not plan.group_by:
+                missing.append("group_by")
 
         elif plan.operation in {"timeseries", "temporal"}:
             required = {

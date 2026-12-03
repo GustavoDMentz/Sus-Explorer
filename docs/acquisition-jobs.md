@@ -27,16 +27,32 @@ apagados.
 
 Defina `ACQUISITION_STAGING_DIR` para uma unidade com espaço suficiente. Antes
 de enfileirar, a interface consulta o catálogo e faz `HEAD` nos recursos. O
-worker exige pelo menos duas vezes o maior ZIP da execução mais a margem
-`ACQUISITION_MIN_FREE_GIB`, para acomodar um arquivo parcial e o ZIP final. A
-estimativa deduplica UFs de uma mesma competência: o ZIP nacional é baixado
-uma vez e processado por UF sequencialmente.
+worker exige o maior ZIP da execução mais a margem
+`ACQUISITION_MIN_FREE_GIB` quando a remoção após sucesso está habilitada. O
+CSV não é extraído: ele é lido diretamente do ZIP em streaming. Durante o
+download existe somente o arquivo `.part`, que é renomeado atomicamente para
+o ZIP final; portanto não se reserva uma cópia completa adicional. A estimativa
+deduplica UFs de uma mesma competência: o ZIP nacional é baixado uma vez e
+processado por UF sequencialmente.
 
-Se `ACQUISITION_DELETE_STAGING_AFTER_SUCCESS=0`, a reserva aumenta para os
-ZIPs finais de todas as competências selecionadas mais um parcial; a estimativa
-e o worker aplicam essa mesma regra.
+Se `ACQUISITION_DELETE_STAGING_AFTER_SUCCESS=0`, a reserva é a soma dos ZIPs
+finais das competências selecionadas. Um ZIP preservado com ETag, tamanho e
+SHA-256 compatíveis é reutilizado por um job posterior para outra UF; isso troca
+mais disco persistente por menos rede e evita download duplicado.
 
 Pausar ou cancelar é aplicado em fronteiras seguras: durante download, entre
 blocos; durante importação, entre UFs. Não interrompe uma transação de UF em
 curso. Nenhum job é criado no boot e nenhum download começa sem autorização
 explícita na interface.
+
+## População inicial
+
+Em **Disponibilidade dos dados → Gerenciar aquisições oficiais → Preparar
+população inicial**, escolha o intervalo, as UFs e o máximo de competências.
+Primeiro use **Estimar população inicial**: ela consulta somente catálogo e
+`HEAD`, calcula os ZIPs nacionais únicos e o staging mínimo por competência.
+Depois da confirmação explícita, a aplicação cria um job por competência. O
+worker processa essa fila sequencialmente, lê o CSV diretamente do ZIP,
+persiste todas as UFs selecionadas e remove o ZIP temporário somente depois da
+reconciliação bem-sucedida. Uma falha ou interrupção deixa checkpoint e não
+promove a competência como reconciliada.

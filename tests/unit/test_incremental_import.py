@@ -138,3 +138,20 @@ def test_import_forwards_ingestion_progress_callback(tmp_path):
     import_competence(entry(content), tmp_path, ufs=["AC"], ingest=ingest,
                       ingestion_progress=progress.append)
     assert progress == [3]
+
+
+def test_multiple_ufs_use_the_single_competence_importer(tmp_path, monkeypatch):
+    content = b"existing source"
+    path = tmp_path / "vacinacao_jan_2026_csv.zip"
+    path.write_bytes(content)
+    calls = []
+
+    def many(source, **kwargs):
+        calls.append((source, kwargs["ufs"]))
+        return {"AC": {"id": 1, "status": "SUCCESS", "records_received": 2},
+                "AL": {"id": 2, "status": "SUCCESS", "records_received": 3}}
+
+    monkeypatch.setattr("sus_explorer.data.remote.incremental_import.ingest_csv_many", many)
+    result = import_competence(entry(content), tmp_path, ufs=["AC", "AL"])
+    assert calls == [(path, ["AC", "AL"])]
+    assert result["partitions"]["AL"]["records_received"] == 3

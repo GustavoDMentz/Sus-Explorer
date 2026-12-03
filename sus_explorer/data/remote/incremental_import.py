@@ -20,7 +20,7 @@ from pathlib import Path
 
 from .opendatasus_catalog import (DATA_HOST, DATA_PATH_PATTERN, USER_AGENT,
                                   _check_url, _default_open)
-from ..persistence.ingest_csv import UFS, ingest_csv
+from ..persistence.ingest_csv import UFS, ingest_csv, ingest_csv_many
 
 
 _ETAG = re.compile(r'^W/"[^"]+"$|^"[^"]+"$')
@@ -167,9 +167,28 @@ def import_competence(entry: dict, staging: Path, *, ufs: list[str],
             downloaded.sha256, downloaded.size):
         raise ValueError("Checkpoint pertence a outro snapshot da competência")
 
-    for uf in ufs:
-        if checkpoint["partitions"].get(uf, {}).get("status") == "SUCCESS":
-            continue
+    pending_ufs = [uf for uf in ufs if checkpoint["partitions"].get(uf, {}).get("status") != "SUCCESS"]
+    # Population jobs selecting several UFs share one validated archive.  The
+    # native importer scans it twice for all pending UFs together (validation
+    # and persistence) instead of once per UF; custom test/import callbacks
+    # retain the single-UF compatibility path.
+    if len(pending_ufs) > 1 and ingest is ingest_csv:
+        if before_partition:
+            for uf in pending_ufs:
+                before_partition(uf)
+        results = ingest_csv_many(downloaded.path, year=year, month=month, ufs=pending_ufs,
+                                  resource_id=resource_id, encoding="latin-1", delimiter=";",
+                                  progress=ingestion_progress)
+        for uf in pending_ufs:
+            result = results[uf]
+            checkpoint["partitions"][uf] = {
+                "status": "SUCCESS", "ingestion_run_id": result["id"],
+                "records_received": result["records_received"],
+            }
+            _write_json(checkpoint_path, checkpoint)
+            if partition_completed:
+                partition_completed(uf, result, checkpoint)
+    for uf in pending_ufs if not (len(pending_ufs) > 1 and ingest is ingest_csv) else []:
         if before_partition:
             before_partition(uf)
         result = ingest(downloaded.path, year=year, month=month, uf=uf,

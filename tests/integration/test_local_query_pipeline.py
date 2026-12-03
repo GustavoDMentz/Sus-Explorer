@@ -51,7 +51,7 @@ def test_local_parquet_through_planner_analytics_streamlit_and_rerun(tmp_path, m
     analyst.model = "test-model"
     analyst.client = SimpleNamespace(chat=chat)
     monkeypatch.setattr("sus_explorer.service.OllamaAnalyst", lambda **kwargs: analyst)
-    monkeypatch.setattr("sus_explorer.service.PostgresQueryExecutor", lambda: pni)
+    monkeypatch.setattr("sus_explorer.service.DataProviderRouter", lambda: pni)
     monkeypatch.setattr("sus_explorer.service.KnowledgeStore", lambda client: SimpleNamespace(search=lambda q: []))
     monkeypatch.setenv("POSTGRES_HISTORY_ENABLED", "0")
     monkeypatch.setenv("POSTGRES_COUNT_ENABLED", "0")

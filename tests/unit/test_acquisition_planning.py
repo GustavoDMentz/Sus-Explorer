@@ -21,4 +21,5 @@ def test_estimate_counts_national_zip_once_for_multiple_ufs(monkeypatch):
     ])
     assert estimate["known_compressed_bytes"] == 100
     assert estimate["max_single_compressed_bytes"] == 100
-    assert estimate["minimum_staging_bytes"] >= 200
+    assert estimate["source_storage_bytes"] == 100
+    assert estimate["minimum_staging_bytes"] == 100 + 8 * 1024 ** 3
