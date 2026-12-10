@@ -18,7 +18,7 @@ def seen(monkeypatch):
     monkeypatch.setattr(database.psycopg, "connect", fake_connect)
     monkeypatch.setattr(database, "load_dotenv", lambda *a, **k: None)
     for name in ("POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD",
-                 "POSTGRES_REQUIRE_PROFILES", "POSTGRES_SSLMODE"):
+                 "POSTGRES_SSLMODE"):
         monkeypatch.delenv(name, raising=False)
     for profile in database.PROFILES:
         for suffix in ("USER", "PASSWORD"):
@@ -26,7 +26,6 @@ def seen(monkeypatch):
     monkeypatch.setenv("POSTGRES_HOST", "localhost")
     monkeypatch.setenv("POSTGRES_PORT", "5432")
     monkeypatch.setenv("POSTGRES_DB", "d")
-    monkeypatch.setattr(database, "_warned_fallback", set())
     return captured
 
 
@@ -37,37 +36,19 @@ def attempt(profile):
 
 @pytest.mark.parametrize("profile", database.PROFILES)
 def test_each_profile_uses_its_own_credentials(seen, monkeypatch, profile):
-    monkeypatch.setenv("POSTGRES_USER", "legacy")
-    monkeypatch.setenv("POSTGRES_PASSWORD", "legacy-pw")
     monkeypatch.setenv(f"POSTGRES_{profile.upper()}_USER", f"{profile}-login")
     monkeypatch.setenv(f"POSTGRES_{profile.upper()}_PASSWORD", f"{profile}-pw")
     attempt(profile)
     assert (seen["user"], seen["password"]) == (f"{profile}-login", f"{profile}-pw")
 
 
-def test_profile_falls_back_to_the_legacy_login_with_a_warning(seen, monkeypatch):
-    monkeypatch.setenv("POSTGRES_USER", "legacy")
-    monkeypatch.setenv("POSTGRES_PASSWORD", "legacy-pw")
-    events = []
-    monkeypatch.setattr(database, "event", lambda name, **kw: events.append((name, kw)))
-    attempt("reader")
-    attempt("reader")
-    assert (seen["user"], seen["password"]) == ("legacy", "legacy-pw")
-    warnings = [e for e in events if e[0] == "postgres_profile_fallback"]
-    assert len(warnings) == 1 and warnings[0][1]["profile"] == "reader"       # once per process
-
-
-def test_require_profiles_refuses_the_legacy_login_and_names_the_missing_variables(seen, monkeypatch):
-    monkeypatch.setenv("POSTGRES_USER", "legacy")
-    monkeypatch.setenv("POSTGRES_PASSWORD", "legacy-pw")
-    monkeypatch.setenv("POSTGRES_REQUIRE_PROFILES", "1")
+def test_profile_refuses_missing_credentials_and_names_variables(seen, monkeypatch):
     with pytest.raises(RuntimeError, match="POSTGRES_READER_USER, POSTGRES_READER_PASSWORD"):
         database.connect("reader")
-    assert "user" not in seen                      # never reached the server with the superuser
+    assert "user" not in seen
 
 
 def test_a_half_configured_profile_counts_as_missing(seen, monkeypatch):
-    monkeypatch.setenv("POSTGRES_REQUIRE_PROFILES", "1")
     monkeypatch.setenv("POSTGRES_READER_USER", "only-the-user")
     with pytest.raises(RuntimeError, match="POSTGRES_READER_PASSWORD"):
         database.connect("reader")
@@ -78,20 +59,19 @@ def test_unknown_profile_is_rejected(seen):
         database.connect("superuser")
 
 
-def test_legacy_connect_without_a_profile_is_unchanged(seen, monkeypatch):
-    monkeypatch.setenv("POSTGRES_USER", "legacy")
-    monkeypatch.setenv("POSTGRES_PASSWORD", "legacy-pw")
+def test_administrative_connect_without_a_profile_uses_postgres_login(seen, monkeypatch):
+    monkeypatch.setenv("POSTGRES_USER", "administrator")
+    monkeypatch.setenv("POSTGRES_PASSWORD", "admin-pw")
     attempt(None)
-    assert (seen["user"], seen["password"]) == ("legacy", "legacy-pw")
+    assert (seen["user"], seen["password"]) == ("administrator", "admin-pw")
 
 
 def test_call_sites_use_the_least_privileged_profile():
     expectations = {
-        "sus_explorer/postgres_executor.py": "connect_reader",
-        "sus_explorer/data_catalog.py": "connect_reader",
+        "sus_explorer/duckdb_executor.py": "connect_reader",
+        "sus_explorer/availability.py": "connect_db",
         "sus_explorer/data/persistence/healthcheck.py": "connect_reader",
-        "sus_explorer/data/persistence/ingest_csv.py": "connect_ingest",
-        "sus_explorer/data/persistence/ingest_r2.py": "connect_ingest",
+        "sus_explorer/data/persistence/ingest_parquet.py": "connect_ingest",
         "sus_explorer/data/persistence/history.py": "connect_history",
         "sus_explorer/data/persistence/result_versions.py": "connect_history",
         "sus_explorer/data/persistence/purge.py": "connect_migrator",
@@ -148,4 +128,3 @@ def test_env_examples_define_profiles_without_secrets():
         for profile in ("MIGRATOR", "INGEST", "HISTORY", "READER"):
             assert re.search(rf"^POSTGRES_{profile}_PASSWORD=$", text, re.M), (name, profile)
             assert re.search(rf"^POSTGRES_{profile}_USER=sus_explorer_\w+$", text, re.M), (name, profile)
-        assert re.search(r"^POSTGRES_REQUIRE_PROFILES=1$", text, re.M)

@@ -1,6 +1,6 @@
 """Statistical disclosure control for the counts shown to users.
 
-Rules (documented in docs/privacy.md):
+Rules (documented in README.md):
 
 * A positive count below ``MIN_CELL_COUNT`` is suppressed and shown as "menos de 5".
   Zero is not a small cell: it says nothing about any person.

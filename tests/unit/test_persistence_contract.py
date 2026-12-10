@@ -225,14 +225,3 @@ def test_migration_declares_database_enforced_invariants():
         "raw_payload_size",
     ):
         assert fragment in hardening
-
-
-def test_parquet_r2_modules_are_not_coupled_to_persistence():
-    for path in (
-        "sus_explorer/pni.py",
-        "sus_explorer/build_cache.py",
-        "sus_explorer/data/remote/r2.py",
-        "sus_explorer/service.py",
-    ):
-        source = open(path, encoding="utf-8").read()
-        assert "data.persistence" not in source

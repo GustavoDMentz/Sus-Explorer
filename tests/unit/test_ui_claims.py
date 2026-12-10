@@ -9,5 +9,5 @@ def test_ui_does_not_claim_that_no_microdata_is_ever_sent():
 
 
 def test_ui_states_that_only_aggregates_reach_the_model_and_warns_about_small_counts():
-    assert "apenas resultados agregados" in APP
+    assert "apenas resultados agregados" in APP.casefold()
     assert "Contagens muito pequenas" in APP

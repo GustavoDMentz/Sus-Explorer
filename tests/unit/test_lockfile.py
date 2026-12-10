@@ -48,7 +48,7 @@ def test_lock_does_not_redirect_the_package_index():
     assert "--index-url" not in text and "--extra-index-url" not in text and "--find-links" not in text
 
 
-@pytest.mark.parametrize("path", ["requirements.txt", "requirements-migration.txt", "requirements-dev.txt"])
+@pytest.mark.parametrize("path", ["requirements.txt", "requirements-dev.txt"])
 def test_direct_requirements_are_locked_inside_their_ranges(path):
     for requirement in requirements(path):
         name = normalize(requirement.name)
@@ -62,8 +62,3 @@ def test_constraint_pins_equal_the_locked_versions():
         name = normalize(requirement.name)
         pinned = next(iter(requirement.specifier)).version
         assert PINS.get(name) == pinned, f"{requirement.name}: constraints {pinned} x lock {PINS.get(name)}"
-
-
-def test_ci_installs_the_lock_with_hash_verification():
-    workflow = (ROOT / ".github/workflows/test-postgres.yml").read_text("utf-8")
-    assert "--require-hashes -r requirements-lock.txt" in workflow

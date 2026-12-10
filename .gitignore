@@ -2,8 +2,6 @@
 .env
 .env.*
 !.env.example
-!.env.economy.example
-!.env.legacy-r2.example
 
 # --- Python ---
 __pycache__/
@@ -23,24 +21,15 @@ env/
 # --- Raw / temporary data ---
 /tmp/
 /data/raw/
+/data/parquet/
+/data/staging/
 *.zip
-*.zip.part
-*.zip.part.json
-*.zip.download.json
 *.dump
 *.backup
 *.sql.gz
-/staging/
-
-# --- Generated PNI cache ---
-/cache/
-/data/cache/
-
-# --- Quarantine data ---
-/data/quarantine/
 
 # --- Large/generated audit artifacts ---
-/audit/differences/
+/data/audit/generated/
 *.parquet
 
 # --- Operational logs (generated, not scientific artifacts) ---
@@ -55,8 +44,3 @@ env/
 /.venv-antigo/
 /.agents/
 /*.png
-/semantic_benchmark_*.json
-/rag-evaluation*.json
-/sus_explorer_*.json
-/SUS_EXPLORER_PROVENIENCIA_E_CACHE.md
-/SECURITY_AUDIT_*.md

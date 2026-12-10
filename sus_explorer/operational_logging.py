@@ -16,11 +16,8 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from .paths import PROJECT_ROOT
-
-
 SCHEMA_VERSION = 1
-OPERATIONAL_LOG_ROOT = PROJECT_ROOT / "logs"
+OPERATIONAL_LOG_ROOT = Path(__file__).resolve().parent.parent / "logs"
 _SENSITIVE_KEY = re.compile(
     r"(^|_)(authorization|credential|credentials|password|passwd|pwd|senha|secret|token|"
     r"api_key|apikey|access_key|accesskey|private_key|dsn|database_url|connection_string|"

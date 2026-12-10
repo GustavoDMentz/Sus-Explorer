@@ -14,9 +14,9 @@ from sus_explorer.rag import INSUFFICIENT_CONTEXT
 from sus_explorer.streamlit_views import render_result
 from sus_explorer.text_safety import strip_remote_images
 
-st.set_page_config(page_title='SUS Explorer', page_icon='💉', layout='wide',
+st.set_page_config(page_title='PET Explorer', page_icon='💉', layout='wide',
                    initial_sidebar_state='expanded')
-st.title('SUS Explorer')
+st.title('PET Explorer')
 st.caption('Dados públicos de vacinação · consultas verificáveis em doses e registros')
 
 
@@ -60,7 +60,6 @@ def begin_query():
     st.session_state.pop('query_error', None)
     st.session_state.pop('query_input_message', None)
     st.session_state.pop('analytical_versions', None)
-    st.session_state.pop('acquisition_estimate', None)
     st.session_state.pop('result_question', None)
 
     if not question:
@@ -78,7 +77,7 @@ def begin_query():
 def visual_state_for(payload):
     """Map one service payload to one mutually exclusive result-area state."""
     if payload.get('failure'):
-        return 'acquisition_required' if payload.get('acquisition') else 'failed'
+        return 'failed'
     if payload.get('needs_clarification'):
         return 'clarification_required'
     if payload.get('answer') == INSUFFICIENT_CONTEXT:
@@ -204,43 +203,7 @@ with explorer_tab:
         if payload:
             if payload.get('failure'):
                 failure = payload['failure']
-                if acquisition := payload.get('acquisition'):
-                    from sus_explorer.acquisition_presentation import describe_partitions
-                    st.warning('Os dados oficiais necessários ainda não estão disponíveis para esta consulta.')
-                    st.write('Faltam registros de: ' + describe_partitions(acquisition.get('partitions', [])))
-                    if st.button('Verificar tamanho do download', key='estimate_acquisition'):
-                        try:
-                            from sus_explorer.acquisition import estimate_acquisition
-                            st.session_state['acquisition_estimate'] = estimate_acquisition(acquisition.get('partitions', []))
-                        except Exception:
-                            st.error('Não foi possível consultar o catálogo oficial agora. Nenhum download foi iniciado.')
-                    if estimate := st.session_state.get('acquisition_estimate'):
-                        total = estimate.get('known_compressed_bytes', 0)
-                        staging = estimate.get('minimum_staging_bytes', 0)
-                        st.caption('Volume estimado para download: ' + f'{total / (1024 ** 3):.2f} GiB' +
-                                   ' · espaço necessário: ' + f'{staging / (1024 ** 3):.2f} GiB')
-                        estimate_rows = [{"Período": describe_partitions([row["partition"]]),
-                                          "Disponível": "Sim" if row.get("available") else "Não",
-                                          "Tamanho estimado": row.get("compressed_bytes")}
-                                         for row in estimate.get('rows', [])]
-                        st.dataframe(pd.DataFrame(estimate_rows), hide_index=True, width='stretch')
-                    authorize_key = 'authorize_acquisition_' + str(payload.get('query_id', 'current'))
-                    if st.checkbox('Autorizo o download dos dados oficiais.', key=authorize_key):
-                        if st.button('Obter dados oficiais', key='queue_' + authorize_key):
-                            estimate = st.session_state.get('acquisition_estimate') or {}
-                            expected = sorted(acquisition.get('partitions', []))
-                            if estimate.get('partitions') != expected or estimate.get('catalog_errors') or any(
-                                    not row.get('available') for row in estimate.get('rows', [])):
-                                st.warning('Verifique uma estimativa oficial completa antes de enfileirar. Nenhum download foi iniciado.')
-                            else:
-                                try:
-                                    from sus_explorer.acquisition_jobs import create_job
-                                    create_job(expected)
-                                    st.success('Solicitação registrada. Aguardando processamento.')
-                                except Exception:
-                                    st.error('Não foi possível registrar a solicitação. Nenhum download foi iniciado.')
-                else:
-                    st.error(failure.get('message', 'A consulta não pôde ser concluída.'))
+                st.error(failure.get('message', 'A consulta não pôde ser concluída.'))
             elif payload.get('needs_clarification'):
                 st.warning(strip_remote_images(payload.get('clarification_question') or 'Informe os parâmetros ausentes.'))
             elif payload.get('result'):
@@ -293,7 +256,8 @@ with history_tab:
 
 with catalog_tab:
     st.subheader('Disponibilidade dos dados')
-    st.caption('Consulte a disponibilidade dos registros oficiais e gerencie os dados necessários para suas análises.')
+    st.caption('Consulte a disponibilidade local dos registros oficiais para suas análises.')
+    st.caption('Apenas resultados agregados chegam ao modelo de linguagem. Contagens muito pequenas são suprimidas antes da apresentação.')
     st.caption('A verificação local não acessa fontes remotas. Atualize a fonte oficial somente quando desejar consultar os metadados publicados.')
     catalog_uf = st.selectbox('UF', [
         'AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MT',
@@ -336,7 +300,6 @@ with catalog_tab:
                     'Período': row['Período'],
                     'Disponibilidade local': row['Disponibilidade local'],
                     'Fonte oficial': row['Fonte oficial'] if catalog['remote_checked'] else 'Não consultada',
-                    'Consulta remota': row['Consulta remota'],
                     'Registros locais': row['Registros locais'] if row['Registros locais'] is not None else '—',
                     'Última atualização': display_datetime(row['Última atualização']),
                     'Tamanho do recurso': display_bytes(row['Tamanho do recurso']),
@@ -350,147 +313,6 @@ with catalog_tab:
             if any(row['Disponibilidade local'] != 'Dados disponíveis e reconciliados' for row in catalog['rows']):
                 st.warning('Períodos sem dados reconciliados não representam zero doses.')
 
-    with st.expander('Gerenciar aquisições oficiais', expanded=False):
-        st.caption('A estimativa consulta a fonte oficial e não inicia nenhum download.')
-        try:
-            from sus_explorer.acquisition import staging_status
-            staging = staging_status()
-            st.caption('Staging: ' + staging['path'] + ' · usado ' +
-                       f"{staging['used_bytes'] / (1024 ** 3):.2f} GiB" + ' de ' +
-                       f"{staging['total_bytes'] / (1024 ** 3):.2f} GiB" + ' · livre ' +
-                       f"{staging['free_bytes'] / (1024 ** 3):.2f} GiB")
-        except OSError:
-            st.warning('Não foi possível medir o espaço disponível; ele será verificado antes do download.')
-        st.markdown('#### Preparar população inicial')
-        st.caption('Cria uma fila sequencial: um ZIP nacional por competência, filtrado e persistido para as UFs selecionadas. Nenhum arquivo é baixado nesta etapa.')
-        bootstrap_columns = st.columns(3)
-        bootstrap_start_year = bootstrap_columns[0].number_input('Ano inicial', min_value=2020, max_value=2100,
-                                                                   value=2026, step=1, key='bootstrap_start_year')
-        bootstrap_start_month = bootstrap_columns[1].selectbox('Mês inicial', list(range(1, 13)), index=4,
-                                                                 key='bootstrap_start_month')
-        bootstrap_limit = bootstrap_columns[2].number_input('Máximo de competências', min_value=1, max_value=120,
-                                                              value=1, step=1, key='bootstrap_limit')
-        bootstrap_end_columns = st.columns(2)
-        bootstrap_end_year = bootstrap_end_columns[0].number_input('Ano final', min_value=2020, max_value=2100,
-                                                                     value=2026, step=1, key='bootstrap_end_year')
-        bootstrap_end_month = bootstrap_end_columns[1].selectbox('Mês final', list(range(1, 13)), index=4,
-                                                                   key='bootstrap_end_month')
-        all_bootstrap_ufs = st.checkbox('Incluir todas as UFs', value=True, key='bootstrap_all_ufs')
-        bootstrap_ufs = (['AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MT',
-                          'MS', 'MG', 'PA', 'PB', 'PR', 'PE', 'PI', 'RJ', 'RN', 'RS',
-                          'RO', 'RR', 'SC', 'SP', 'SE', 'TO'] if all_bootstrap_ufs else
-                         st.multiselect('UFs para população inicial', ['AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MT',
-                                                                        'MS', 'MG', 'PA', 'PB', 'PR', 'PE', 'PI', 'RJ', 'RN', 'RS',
-                                                                        'RO', 'RR', 'SC', 'SP', 'SE', 'TO'], default=['RS'], key='bootstrap_ufs'))
-        try:
-            from sus_explorer.bootstrap import bootstrap_jobs
-            prepared_bootstrap = bootstrap_jobs(start_year=int(bootstrap_start_year), start_month=int(bootstrap_start_month),
-                                                end_year=int(bootstrap_end_year), end_month=int(bootstrap_end_month),
-                                                ufs=bootstrap_ufs, max_resources=int(bootstrap_limit))
-        except ValueError as exc:
-            prepared_bootstrap = []
-            st.warning(str(exc))
-        if st.button('Estimar população inicial', key='estimate_bootstrap') and prepared_bootstrap:
-            try:
-                from sus_explorer.acquisition import estimate_acquisition
-                all_partitions = [partition for job in prepared_bootstrap for partition in job]
-                st.session_state['bootstrap_estimate'] = {
-                    'jobs': prepared_bootstrap, 'estimate': estimate_acquisition(all_partitions)}
-            except Exception:
-                st.error('Não foi possível estimar os recursos oficiais. Nenhum download foi iniciado.')
-        bootstrap_state = st.session_state.get('bootstrap_estimate') or {}
-        if bootstrap_state.get('jobs') == prepared_bootstrap:
-            bootstrap_estimate = bootstrap_state['estimate']
-            st.caption('Download total único: ' + f"{bootstrap_estimate['known_compressed_bytes'] / (1024 ** 3):.2f} GiB" +
-                       ' · staging mínimo por competência: ' + f"{bootstrap_estimate['minimum_staging_bytes'] / (1024 ** 3):.2f} GiB" +
-                       ' · recursos na fila: ' + str(len(prepared_bootstrap)))
-            if st.checkbox('Autorizo enfileirar a população inicial estimada.', key='authorize_bootstrap'):
-                if st.button('Enfileirar população inicial', key='queue_bootstrap'):
-                    if bootstrap_estimate.get('catalog_errors') or any(not row.get('available') for row in bootstrap_estimate.get('rows', [])):
-                        st.warning('A estimativa não confirma todos os recursos. Nenhum download foi iniciado.')
-                    else:
-                        try:
-                            from sus_explorer.acquisition_jobs import create_job
-                            for partitions in prepared_bootstrap:
-                                create_job(partitions)
-                            st.success('População inicial registrada. Os recursos serão processados um por vez.')
-                        except Exception:
-                            st.error('Não foi possível registrar a população inicial. Nenhum download foi iniciado.')
-        manage_year = st.number_input('Ano da aquisição', min_value=2020, max_value=2100,
-                                      value=2026, step=1, key='acquisition_year')
-        manage_months = st.multiselect('Meses', list(range(1, 13)), default=[5], key='acquisition_months')
-        manage_ufs = st.multiselect('UFs para aquisição', [
-            'AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MT',
-            'MS', 'MG', 'PA', 'PB', 'PR', 'PE', 'PI', 'RJ', 'RN', 'RS',
-            'RO', 'RR', 'SC', 'SP', 'SE', 'TO',
-        ], default=['RS'], key='acquisition_ufs')
-        managed_partitions = [f'ano={int(manage_year)}/mes={month:02d}/uf={uf}'
-                              for month in manage_months for uf in manage_ufs]
-        if st.button('Estimar aquisição selecionada', key='estimate_selected_acquisition'):
-            try:
-                from sus_explorer.acquisition import estimate_acquisition
-                st.session_state['managed_acquisition_estimate'] = estimate_acquisition(managed_partitions)
-            except Exception:
-                st.error('Não foi possível estimar no catálogo oficial. Nenhum arquivo foi baixado.')
-        if ((managed_estimate := st.session_state.get('managed_acquisition_estimate')) and
-                managed_estimate.get('partitions') == sorted(managed_partitions)):
-            st.dataframe(pd.DataFrame(managed_estimate.get('rows', [])), hide_index=True, width='stretch')
-            st.caption('ZIPs comprimidos únicos conhecidos: ' + f"{managed_estimate.get('known_compressed_bytes', 0) / (1024 ** 3):.2f} GiB" +
-                       ' · espaço livre mínimo no staging: ' + f"{managed_estimate.get('minimum_staging_bytes', 0) / (1024 ** 3):.2f} GiB" +
-                       '.')
-        if st.checkbox('Autorizo a aquisição selecionada.', key='authorize_selected_acquisition'):
-            if st.button('Enfileirar seleção', key='queue_selected_acquisition'):
-                expected = sorted(managed_partitions)
-                if (not managed_estimate or managed_estimate.get('partitions') != expected or
-                        managed_estimate.get('catalog_errors') or any(
-                            not row.get('available') for row in managed_estimate.get('rows', []))):
-                    st.warning('Estime todas as competências selecionadas antes de enfileirar. Nenhum download foi iniciado.')
-                else:
-                    try:
-                        from sus_explorer.acquisition_jobs import create_job
-                        job = create_job(expected)
-                        st.success('Solicitação registrada. Aguardando processamento.')
-                    except Exception:
-                        st.error('Não foi possível registrar a solicitação. Nenhum download foi iniciado.')
-        try:
-            from sus_explorer.acquisition_jobs import list_jobs, request_job_control
-            jobs = list_jobs()
-            if jobs:
-                view = [{key: row.get(key) for key in (
-                    'id', 'status', 'control_requested', 'expected_bytes', 'bytes_received',
-                    'records_processed', 'records_persisted', 'attempts', 'created_at', 'updated_at', 'finished_at', 'error_summary'
-                )} for row in jobs]
-                st.dataframe(pd.DataFrame(view), hide_index=True, width='stretch')
-                active = next((row for row in jobs if row['status'] not in ('SUCCESS', 'FAILED', 'CANCELLED')), None)
-                if active:
-                    controls = st.columns(2)
-                    requested_action = 'RESUME' if active['status'] == 'PAUSED' else 'PAUSE'
-                    requested_label = 'Retomar' if active['status'] == 'PAUSED' else 'Pausar'
-                    for column, label, action in zip(controls, (requested_label, 'Cancelar'), (requested_action, 'CANCEL')):
-                        if column.button(label, key=f'{action}_{active["id"]}'):
-                            request_job_control(str(active['id']), action)
-                            st.info('Solicitação registrada para a obtenção em andamento.')
-                failed = next((row for row in jobs if row['status'] == 'FAILED'), None)
-                if failed and st.button('Reprocessar último job com falha', key=f"retry_{failed['id']}"):
-                    from sus_explorer.acquisition_jobs import create_job
-                    retried = create_job(list(failed['partitions']))
-                    st.success('Nova solicitação registrada.')
-                pending = st.session_state.get('query_result') or {}
-                if (any(row['status'] == 'SUCCESS' for row in jobs) and pending.get('acquisition') and
-                        st.session_state.get('result_question') and
-                        st.button('Reexecutar pergunta pendente', key='retry_pending_query')):
-                    try:
-                        explorer = get_explorer()
-                        explorer.llm.deterministic_enabled = True
-                        st.session_state['query_result'] = explorer.ask(st.session_state['result_question'])
-                        st.success('Pergunta reexecutada com a disponibilidade atual.')
-                    except Exception:
-                        st.error('Não foi possível reexecutar a pergunta pendente agora.')
-            else:
-                st.info('Nenhum job de aquisição registrado.')
-        except Exception:
-            st.caption('O histórico de obtenções ainda não está disponível.')
-
 
 with sources_tab:
     st.subheader('Origem da consulta atual')
@@ -501,10 +323,10 @@ with sources_tab:
     else:
         provenance = result.get('provenance') or {}
         origin = provenance.get('source_provenance', provenance)
-        executor = origin.get('executor', 'postgres')
+        executor = origin.get('executor', 'duckdb')
         columns = st.columns(3)
         columns[0].write('**Fonte**')
-        columns[0].write('Registros oficiais SI-PNI' if executor in ('postgres', 'demas_api') else 'Origem não verificada')
+        columns[0].write('Registros oficiais SI-PNI' if executor == 'duckdb' else 'Origem não verificada')
         columns[1].write('**Período**')
         columns[1].write(str(origin.get('period') or '—'))
         columns[2].write('**Cobertura dos dados**')
@@ -512,7 +334,5 @@ with sources_tab:
         st.caption('Doses/registros representam eventos de vacinação, não indivíduos únicos ou cobertura vacinal.')
         if origin.get('missing_partitions'):
             st.warning('Há períodos sem registros completos; o resultado pode estar incompleto.')
-        if executor == 'demas_api':
-            st.caption('Consulta realizada diretamente na fonte oficial. Cobertura: ' + ('confirmada' if origin.get('complete') else 'não confirmada') + '.')
         if payload.get('history_status') == 'saved':
             st.caption('A consulta foi registrada no histórico analítico.')

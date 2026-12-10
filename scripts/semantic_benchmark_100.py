@@ -2,7 +2,7 @@
 
 Default: offline, no credentials, no API calls.
 Opt-in: --ollama invokes the existing OllamaAnalyst with deterministic mode disabled.
-This is a planner benchmark: no R2 queries or answer-generation calls.
+This is a planner benchmark: no data queries or answer-generation calls.
 """
 from __future__ import annotations
 
@@ -162,7 +162,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ollama", action="store_true",
                         help="Opt in to up to 100 real Ollama planning requests (plus retries).")
-    parser.add_argument("--output", default="semantic_benchmark_100.json")
+    parser.add_argument("--output", default="data/audit/generated/semantic_benchmark_100.json")
     args = parser.parse_args()
     rows = run(ollama=args.ollama)
     summary = {"total": len(rows),
@@ -175,6 +175,7 @@ def main():
                "ollama_fallback_errors": sum(row["expected_route"] == "llm" and bool(row.get("ollama_error")) for row in rows),
                "ollama_regex_comparison_errors": sum(row["expected_route"] == "regex" and bool(row.get("ollama_error")) for row in rows)}
     path = Path(args.output)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"summary": summary, "cases": rows},
                                ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(summary, ensure_ascii=False, indent=2))

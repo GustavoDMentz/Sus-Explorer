@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Regenerates requirements-lock.txt (direct + transitive pins with SHA-256 hashes).
-# Run with Python 3.12 on Linux, the same target as CI.
+# Run with Python 3.12 on Linux, the production container target.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 python -m pip install --quiet pip-tools

@@ -27,9 +27,6 @@ def test_real_ollama_postgres_streamlit_count(monkeypatch):
     uf = os.environ["SUS_EXPLORER_EXTERNAL_UF"]
     expected = int(os.environ["SUS_EXPLORER_EXTERNAL_COUNT"])
     assert 2020 <= year <= 2100 and 1 <= month <= 12 and len(uf) == 2 and expected >= 0
-    monkeypatch.delenv("R2_ENDPOINT", raising=False)
-    monkeypatch.delenv("R2_ACCESS_KEY", raising=False)
-    monkeypatch.delenv("R2_SECRET_KEY", raising=False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     months = ("janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho",
               "agosto", "setembro", "outubro", "novembro", "dezembro")

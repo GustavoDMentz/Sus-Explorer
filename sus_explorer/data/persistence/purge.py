@@ -1,4 +1,4 @@
-"""Administrative purge of stored source data (retention, see docs/database.md).
+"""Administrative purge of stored source data (retention, see README.md).
 
 Two scopes, both **dry-run by default** and both written to ``datasus_purge_audit``:
 

@@ -1,4 +1,4 @@
-"""One CSV pass from an official ZIP into versioned Parquet partitions."""
+"""One local CSV pass into versioned Parquet partitions."""
 from __future__ import annotations
 
 import os
@@ -7,7 +7,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 from .database import connect_ingest
-from .ingest_csv import REQUIRED, UFS, _hash_file, _open_reader
+from ..csv_source import UFS, hash_file, open_reader
 from .repositories import IngestionRunRepository
 from ..parquet_store import PartitionWriter, normalized
 
@@ -26,7 +26,8 @@ def _transform_chunk(rows: list[dict], selected: frozenset[str], period: str) ->
 
 def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], resource_id: str,
                         connection=None, progress=None, source_sha256: str | None = None,
-                        batch_size: int = 1000) -> dict[str, dict]:
+                        batch_size: int = 1000, force: bool = False,
+                        require_nonempty: bool = False) -> dict[str, dict]:
     selected = sorted(set(ufs))
     if (not selected or any(uf not in UFS for uf in selected) or
             type(year) is not int or not 2020 <= year <= 2100 or
@@ -38,7 +39,7 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
     workers = int(os.getenv("ETL_TRANSFORM_WORKERS", "2"))
     if not 1 <= workers <= 6:
         raise ValueError("ETL_TRANSFORM_WORKERS deve estar entre 1 e 6")
-    digest = source_sha256 or _hash_file(path)
+    digest = source_sha256 or hash_file(path)
     own = connection is None
     db = connection or connect_ingest()
     runs = IngestionRunRepository(db)
@@ -65,7 +66,7 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
                       AND source_resource_id=%s ORDER BY id DESC LIMIT 1""", (resource,)).fetchone()
             metadata = (latest or {}).get("metadata") or {}
             published = metadata.get("parquet_path")
-            if (latest and latest["status"] == "SUCCESS" and metadata.get("source_sha256") == digest
+            if (not force and latest and latest["status"] == "SUCCESS" and metadata.get("source_sha256") == digest
                     and published and Path(published).is_file()):
                 result[uf] = latest
                 continue
@@ -88,10 +89,7 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
                     writers[uf].write(buffers[uf])
                     buffers[uf].clear()
 
-        with _open_reader(path, encoding="latin-1", delimiter=";") as reader:
-            fields = reader.fieldnames
-            if not fields or len(fields) != len(set(fields)) or REQUIRED - set(fields):
-                raise ValueError("CSV sem colunas obrigatórias ou com cabeçalhos duplicados")
+        with open_reader(path) as reader:
             if workers == 1:
                 for row in reader:
                     source_lines += 1
@@ -122,8 +120,10 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
                         consume(pending.popleft().result())
         for uf, writer in writers.items():
             writer.write(buffers[uf])
-        if _hash_file(path) != digest:
-            raise ValueError("ZIP mudou durante a conversão")
+        if require_nonempty and any(count == 0 for count in seen.values()):
+            raise ValueError("CSV não contém registros para todas as UFs selecionadas")
+        if hash_file(path) != digest:
+            raise ValueError("Arquivo CSV mudou durante a conversão")
         published_by_uf = {}
         for uf, writer in writers.items():
             published = writer.publish()
