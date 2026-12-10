@@ -24,29 +24,11 @@ def classify_query_error(exc: BaseException, *, stage: str) -> QueryFailure:
     """
     from .ollama import OllamaError
     from .llm import PlannerResponseError
-    from .acquisition import AcquisitionRequired
-    from .data.remote.demas_api import (DemasApiIncomplete, DemasApiRateLimited,
-                                        DemasApiResponseError, DemasApiUnavailable)
 
     if isinstance(exc, FileNotFoundError):
         return QueryFailure("DATA_UNAVAILABLE", "availability",
             "Não há competências completas importadas para o período e a UF solicitados. "
             "Isso não significa zero doses.")
-    if isinstance(exc, AcquisitionRequired):
-        return QueryFailure("ACQUISITION_REQUIRED", "acquisition",
-            "A fonte remota não atende esta consulta integralmente; é preciso adquirir as competências oficiais indicadas.")
-    if isinstance(exc, DemasApiRateLimited):
-        return QueryFailure("SOURCE_RATE_LIMITED", "source",
-            "A fonte oficial limitou temporariamente as consultas. Tente novamente mais tarde.", True)
-    if isinstance(exc, DemasApiUnavailable):
-        return QueryFailure("SOURCE_UNAVAILABLE", "source",
-            "A fonte oficial de vacinação está indisponível no momento.", True)
-    if isinstance(exc, DemasApiIncomplete):
-        return QueryFailure("SOURCE_QUERY_UNSUPPORTED", "source",
-            "A fonte oficial não consegue atender esta consulta integralmente com segurança.")
-    if isinstance(exc, DemasApiResponseError):
-        return QueryFailure("SOURCE_RESPONSE_INVALID", "source",
-            "A fonte oficial retornou uma resposta incompatível com o contrato esperado.", True)
     if isinstance(exc, PlannerResponseError):
         return QueryFailure("INVALID_PLAN", "planning",
             "Não foi possível interpretar a pergunta em um plano seguro. Reformule indicando período e local.")

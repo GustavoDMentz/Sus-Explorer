@@ -59,13 +59,12 @@ def configured_schema() -> str:
 
 
 # Least-privilege login profiles. Each maps to a login role that is a member of exactly one
-# structural group role (see docs/database.md):
+# structural group role (see README.md):
 #   reader   -> sus_explorer_reader   (analytical queries, RAG search: read-only)
 #   ingest   -> sus_explorer_runtime  (imports: writes raw records and runs)
 #   history  -> sus_explorer_history  (opt-in query/result history: insert-only tables)
 #   migrator -> sus_explorer_migrator (migrations, purge, RAG indexing: schema owner)
 PROFILES = ("reader", "ingest", "history", "migrator")
-_warned_fallback: set[str] = set()
 
 
 def _credentials(profile: str | None) -> tuple[str | None, str | None, list[str]]:
@@ -76,16 +75,6 @@ def _credentials(profile: str | None) -> tuple[str | None, str | None, list[str]
         if profile not in PROFILES:
             raise RuntimeError("Unknown PostgreSQL profile")
         names = (f"POSTGRES_{profile.upper()}_USER", f"POSTGRES_{profile.upper()}_PASSWORD")
-        if os.getenv(names[0]) and os.getenv(names[1]):
-            return os.environ[names[0]], os.environ[names[1]], []
-        if os.getenv("POSTGRES_REQUIRE_PROFILES") == "1":
-            return None, None, [name for name in names if not os.getenv(name)]
-        # Backward compatible: without profile credentials, the single legacy login is
-        # used, which in the default compose setup is a superuser. Say so, once.
-        if profile not in _warned_fallback:
-            _warned_fallback.add(profile)
-            event("postgres_profile_fallback", level="WARNING", profile=profile)
-        names = ("POSTGRES_USER", "POSTGRES_PASSWORD")
     missing = [name for name in names if not os.getenv(name)]
     return os.getenv(names[0]), os.getenv(names[1]), missing
 

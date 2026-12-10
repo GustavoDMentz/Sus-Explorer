@@ -321,14 +321,12 @@ class SUSExplorer:
             failure = classify_query_error(exc, stage="sql" if result is None else "processing")
             event("query_failed", level="WARNING", trace_id=profiling["trace_id"],
                   stage=failure.stage, code=failure.code, error_type=type(exc).__name__)
-            acquisition = getattr(exc, "details", None)
             return finish({"needs_clarification": False, "clarification_question": None,
                            "missing": [], "missing_internal": [], "plan": plan.model_dump(),
                            "planner_source": planner_source, "result": None, "answer": None,
                            "sources": [], "query_id": str(query_id),
                            "failure": failure.model_dump(), "history_status": "disabled",
-                           "version_history": {"status": "disabled"},
-                           **({"acquisition": acquisition} if isinstance(acquisition, dict) else {})})
+                           "version_history": {"status": "disabled"}})
         history_status = self._record_history(
             query_id, plan, result, "SUCCESS",
             int((time.perf_counter() - started) * 1000),

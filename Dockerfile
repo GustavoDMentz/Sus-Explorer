@@ -12,7 +12,9 @@ RUN python -m pip install --no-cache-dir --upgrade pip \
 
 COPY app.py ./app.py
 COPY sus_explorer ./sus_explorer
-COPY docs ./docs
+COPY README.md ./README.md
+COPY data/knowledge ./data/knowledge
+COPY data/manifests ./data/manifests
 
 EXPOSE 8501
 

@@ -1,4 +1,5 @@
 from scripts.evaluate_rag import DEFAULT_CASES, classify_payload, load_cases, objective_checks
+from sus_explorer.rag import INSUFFICIENT_CONTEXT
 
 
 def test_rag_evaluation_covers_required_routing_classes():
@@ -22,4 +23,4 @@ def test_objective_rag_checks_reject_forbidden_claims_and_bad_citations():
 def test_rag_payload_classification_distinguishes_scope_and_missing_evidence():
     assert classify_payload({"planner_source": "scope_guard"}) == "out_of_scope"
     assert classify_payload({"plan": {"operation": "document"},
-                             "answer": "Não encontrei trechos documentais suficientes para responder a essa parte. O resultado analítico, quando disponível, está separado e foi calculado no PostgreSQL."}) == "insufficient_evidence"
+                             "answer": INSUFFICIENT_CONTEXT}) == "insufficient_evidence"

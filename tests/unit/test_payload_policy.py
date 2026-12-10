@@ -35,15 +35,6 @@ def test_filter_row_reports_dropped_names_without_values():
     assert "co_paciente" not in kept
 
 
-def test_allowlist_covers_everything_the_executor_reads():
-    import re
-    from pathlib import Path
-    source = (Path(payload_policy.__file__).parents[2] / "postgres_executor.py").read_text("utf-8")
-    used = set(re.findall(r"payload->>'([a-z_]+)'", source))
-    assert used, "esperava colunas lidas do payload"
-    assert used <= allowed_columns(), sorted(used - allowed_columns())
-
-
 def test_allowlist_contains_no_patient_identifier_columns():
     forbidden_tokens = {"cpf", "cns", "cep", "nascimento", "endereco", "telefone", "email", "mae", "pai"}
     for column in allowed_columns():

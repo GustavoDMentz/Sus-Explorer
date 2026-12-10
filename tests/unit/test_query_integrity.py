@@ -5,7 +5,8 @@ from unittest.mock import Mock
 import pytest
 from pydantic import ValidationError
 
-from sus_explorer.pni import PNIRemote, months
+from sus_explorer.duckdb_executor import DuckDBQueryExecutor
+from sus_explorer.query_result import months
 from sus_explorer.schemas import (
     DAILY_QUERY_UNSUPPORTED,
     MAX_MONTHLY_INTERVAL_MONTHS,
@@ -26,14 +27,10 @@ def test_daily_plan_never_becomes_executable(operation):
     assert plan.status == "needs_clarification"
     assert plan.clarification_question == DAILY_QUERY_UNSUPPORTED
 
-    backend = PNIRemote.__new__(PNIRemote)
-    backend.dataset = Mock(side_effect=AssertionError("R2 must not be read"))
+    backend = DuckDBQueryExecutor()
     for candidate in (plan, plan.model_copy(update={"status": "ready"})):
         with pytest.raises(ValueError, match="Consultas diárias"):
             backend.execute(candidate)
-        with pytest.raises(ValueError, match="Consultas diárias"):
-            getattr(backend, operation)(candidate)
-    backend.dataset.assert_not_called()
 
 
 @pytest.mark.parametrize("question", [
@@ -131,11 +128,10 @@ def test_month_generator_rejects_bad_ranges_instead_of_looping(
         list(months(start_year, start_month, end_year, end_month))
 
 
-def test_copied_invalid_plan_is_rechecked_before_r2():
+def test_copied_invalid_plan_is_rechecked_before_query():
     valid = QueryPlan(operation="timeseries", uf="RS", start_year=2026,
                       start_month=1, end_year=2026, end_month=6)
-    backend = PNIRemote.__new__(PNIRemote)
-    backend.dataset = Mock(side_effect=AssertionError("R2 must not be read"))
+    backend = DuckDBQueryExecutor()
     for changed in (
         valid.model_copy(update={"start_month": 13}),
         valid.model_copy(update={"end_month": 0}),
@@ -144,6 +140,3 @@ def test_copied_invalid_plan_is_rechecked_before_r2():
     ):
         with pytest.raises((ValidationError, ValueError)):
             backend.execute(changed)
-        with pytest.raises((ValidationError, ValueError)):
-            backend.timeseries(changed)
-    backend.dataset.assert_not_called()

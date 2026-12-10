@@ -7,7 +7,7 @@ import time
 import duckdb
 
 from .data.parquet_store import published_path
-from .data.persistence.ingest_csv import UFS
+from .data.csv_source import UFS
 from .data.persistence.database import connect_reader
 from .query_result import QueryResult, months, require_ready_plan
 from . import disclosure

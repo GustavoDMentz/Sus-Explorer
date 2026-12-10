@@ -6,11 +6,7 @@ import json
 from pathlib import Path
 
 PRODUCT_DOCUMENTS = {
-    "architecture.md": {"domain": "product", "display_title": "Arquitetura do SUS Explorer", "organization": "SUS Explorer"},
-    "data-sources.md": {"domain": "product", "display_title": "Fontes de dados do SUS Explorer", "organization": "SUS Explorer"},
-    "analytics.md": {"domain": "product", "display_title": "Métodos de análise do SUS Explorer", "organization": "SUS Explorer"},
-    "demas-api.md": {"domain": "product", "display_title": "Consulta à fonte oficial de dados", "organization": "SUS Explorer"},
-    "acquisition-jobs.md": {"domain": "product", "display_title": "Disponibilidade dos dados", "organization": "SUS Explorer"},
+    "README.md": {"domain": "product", "display_title": "PET Explorer: arquitetura e operação", "organization": "PET Explorer"},
 }
 OFFICIAL_DOCUMENTS = {
     "constituicao-saude.md": {"domain": "public_health", "display_title": "Constituição Federal de 1988 — arts. 196 a 200", "organization": "Presidência da República", "reference_url": "https://www.planalto.gov.br/ccivil_03/constituicao/constituicao.htm", "document_type": "Constituição", "original_file": "constituicao-1988.html"},

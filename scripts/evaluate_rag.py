@@ -58,7 +58,7 @@ def objective_checks(case: dict, payload: dict, elapsed_seconds: float,
             all(term.casefold() in cited_text.casefold() for term in required_terms)
             if required_terms else True),
         "has_sources_when_expected": (bool(sources) if case["expected_source"] in
-                                      ("project_docs", "postgres+project_docs") else True),
+                                      ("project_docs", "parquet+project_docs") else True),
         "latency_recorded": elapsed_seconds >= 0,
     }
 
@@ -97,7 +97,7 @@ def run(cases: list[dict]) -> list[dict]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cases", type=Path, default=DEFAULT_CASES)
-    parser.add_argument("--output", type=Path, default=Path("rag-evaluation.json"))
+    parser.add_argument("--output", type=Path, default=Path("data/audit/generated/rag-evaluation.json"))
     parser.add_argument("--validate-only", action="store_true")
     args = parser.parse_args()
     cases = load_cases(args.cases)
@@ -108,6 +108,7 @@ def main() -> int:
     report = {"summary": {"total": len(rows), "passed": sum(r["passed"] for r in rows),
                           "errors": sum(bool(r["error_type"]) for r in rows)},
               "cases": rows}
+    args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", "utf-8")
     print(json.dumps(report["summary"], ensure_ascii=False))
     return 0 if report["summary"]["passed"] == len(rows) else 1

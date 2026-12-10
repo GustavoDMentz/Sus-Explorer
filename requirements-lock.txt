@@ -952,7 +952,6 @@ pyarrow==26.0.1 \
     --hash=sha256:f71221bbc7707e3fad920d0478db9350791d4714ec445299ee0d56559fbc156c
     # via
     #   -c constraints.txt
-    #   -r requirements-migration.txt
     #   -r requirements.txt
     #   streamlit
 pycparser==3.12 \

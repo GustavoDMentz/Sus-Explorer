@@ -12,7 +12,7 @@ SOURCES = {
     "lei-8080-1990.html": "https://www.planalto.gov.br/ccivil_03/leis/l8080.htm",
     "lei-8142-1990.html": "https://www.planalto.gov.br/ccivil_03/leis/l8142.htm",
 }
-ROOT = Path(__file__).resolve().parents[1] / "docs" / "official" / "originals"
+ROOT = Path(__file__).resolve().parents[1] / "data" / "knowledge" / "legislation" / "originals"
 
 def main():
     downloaded = []

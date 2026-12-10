@@ -1,39 +1,22 @@
-"""Availability model for the data-management screen.
-
-The local database, the official file catalogue and DEMAS have deliberately
-different meanings.  This module keeps them separate and never downloads a
-microdata ZIP while building the screen.
-"""
+"""Separate local Parquet publication from official catalogue metadata."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
 import time
 from typing import Callable
 
-from .data.remote.demas_api import ENDPOINTS
 from .data.remote.opendatasus_catalog import discover
+from .data.parquet_store import published_path
 
 _CATALOGUE_TTL_SECONDS = 900
 _catalogue_cache: dict[int, tuple[float, dict]] = {}
 
 
 LOCAL_ACQUIRED = "Dados disponíveis e reconciliados"
-LOCAL_PARTIAL = "Dados adquiridos e processados parcialmente"
-LOCAL_RUNNING = "Aquisição em andamento"
+LOCAL_PARTIAL = "Dados processados parcialmente"
+LOCAL_RUNNING = "Ingestão em andamento"
 LOCAL_FAILED = "Falha de processamento"
-LOCAL_MISSING = "Dados não adquiridos"
-
-
-def api_capability(year: int) -> str:
-    """State what the configured public API can represent, without calling it."""
-    endpoint = ENDPOINTS.get(year)
-    if endpoint is None:
-        return "Disponibilidade não verificada"
-    if endpoint.remote_uf_parameter == "uf_estabelecimento":
-        # The endpoint can serve a complete simple count, but it cannot
-        # represent all filters/aggregations accepted by the explorer.
-        return "Consulta parcialmente suportada"
-    return "Consulta não suportada para esta UF"
+LOCAL_MISSING = "Dados não processados"
 
 
 def official_status(entry: dict | None, *, catalogue_ok: bool) -> tuple[str, dict]:
@@ -57,7 +40,10 @@ def _local_state(record: dict | None) -> tuple[str, int | None, object | None]:
     received = record.get("records_received")
     source_rows = metadata.get("source_rows")
     status = record.get("status")
-    if status == "SUCCESS" and isinstance(source_rows, int) and source_rows == received:
+    if (status == "SUCCESS" and metadata.get("storage") == "parquet"
+            and isinstance(source_rows, int) and source_rows == received
+            and metadata.get("parquet_rows") == record.get("records_inserted")
+            and published_path(metadata) is not None):
         return LOCAL_ACQUIRED, received, record.get("finished_at")
     if status in {"RUNNING", "DISCOVERING_SOURCE", "DOWNLOADING", "VALIDATING", "IMPORTING", "RECONCILING"}:
         return LOCAL_RUNNING, received if isinstance(received, int) else None, record.get("updated_at")
@@ -74,25 +60,18 @@ def inspect_availability(*, uf: str, year: int, connect_db, catalogue: Callable[
         raise ValueError("Ano inválido.")
     labels = [f"ano={year}/mes={month:02d}/uf={uf}" for month in range(1, 13)]
     with connect_db() as db:
-        records = db.execute("""SELECT DISTINCT ON (metadata->>'partition')
-            id, status, records_received, finished_at, updated_at, metadata
+        records = db.execute("""SELECT
+            id, status, records_received, records_inserted, finished_at, updated_at, metadata
             FROM datasus_ingestion_runs
-            WHERE resource_type='immunization' AND metadata->>'partition'=ANY(%s)
-            ORDER BY metadata->>'partition', id DESC""", (labels,)).fetchall()
-        # A queued acquisition has no ingestion run yet.  It still must be
-        # visible as work in progress, rather than as "not acquired".
-        try:
-            jobs = db.execute("""SELECT status, updated_at, partitions FROM acquisition_jobs
-                WHERE status IN ('QUEUED','DISCOVERING_SOURCE','DOWNLOADING','VALIDATING',
-                                 'IMPORTING','RECONCILING','PAUSED')""").fetchall()
-        except Exception:
-            jobs = []  # migration 011 may not have been applied yet
-    local = {item["metadata"]["partition"]: item for item in records}
-    for job in jobs:
-        for label in job.get("partitions") or []:
-            if label in labels and label not in local:
-                local[label] = {"status": "RUNNING", "records_received": None,
-                                "updated_at": job.get("updated_at"), "metadata": {"partition": label}}
+            WHERE resource_type='immunization' AND metadata->>'storage'='parquet'
+              AND metadata->>'partition'=ANY(%s)
+            ORDER BY id DESC""", (labels,)).fetchall()
+    local = {}
+    for item in records:
+        label = item["metadata"]["partition"]
+        if label not in local or (_local_state(local[label])[0] != LOCAL_ACQUIRED
+                                  and _local_state(item)[0] == LOCAL_ACQUIRED):
+            local[label] = item
     manifest = catalogue([year]) if catalogue else None
     catalogue_ok = manifest is not None and not manifest.get("errors")
     remote = {(item["year"], item["month"]): item for item in (manifest or {}).get("competences", [])}
@@ -104,7 +83,6 @@ def inspect_availability(*, uf: str, year: int, connect_db, catalogue: Callable[
             "Período": f"{month:02d}/{year}",
             "Disponibilidade local": local_state,
             "Fonte oficial": source_state,
-            "Consulta remota": api_capability(year),
             "Registros locais": count,
             "Última atualização": changed_at,
             "Tamanho do recurso": entry.get("content_length"),

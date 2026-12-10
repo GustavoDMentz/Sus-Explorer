@@ -185,9 +185,9 @@ def test_document_answer_renders_verified_reference_and_no_chart():
         'needs_clarification': False,
         'plan': {'operation': 'document'},
         'result': None,
-        'answer': 'A fonte documentada é o OpenDataSUS.\n\nFontes documentais usadas na síntese: `docs/data-sources.md#chunk-0`.',
-        'sources': [{'documentId': 1, 'citationId': 'docs/data-sources.md#chunk-0',
-                     'title': 'Fontes', 'reference': 'docs/data-sources.md',
+        'answer': 'A fonte documentada é o OpenDataSUS.\n\nFontes documentais usadas na síntese: `README.md#chunk-0`.',
+        'sources': [{'documentId': 1, 'citationId': 'README.md#chunk-0',
+                     'title': 'Fontes', 'reference': 'README.md',
                      'chunkIndex': 0, 'score': 0.91}],
     }
     at.run()

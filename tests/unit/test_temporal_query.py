@@ -12,7 +12,7 @@ from sus_explorer.analytics.temporal_query import (
     SOURCE_LABEL, TemporalQueryError, execute_temporal, temporal_answer_payload,
 )
 from sus_explorer.llm import ANSWER, PLANNER, OllamaAnalyst, planner_output_schema
-from sus_explorer.pni import PNIRemote, QueryResult
+from sus_explorer.query_result import QueryResult
 from sus_explorer.schemas import QueryPlan, TemporalRequest
 from sus_explorer.service import SUSExplorer
 
@@ -87,24 +87,10 @@ def test_missing_parameters_become_clarification_without_invention(missing):
         execute_temporal(p, lambda _: pytest.fail("must not query incomplete plan"))
 
 
-@pytest.mark.parametrize("operation", ["count", "group", "timeseries", "latency"])
-def test_legacy_plans_roundtrip_and_dispatch(operation):
-    payload = {"operation": operation, "uf": "rs", "year": 2026, "month": None,
-               "start_year": 2026, "start_month": 1, "end_year": 2026, "end_month": 6}
-    p = QueryPlan.model_validate(payload)
-    assert p.uf == "RS" and p.month is None
-    assert QueryPlan.model_validate(p.model_dump()) == p
-    backend = PNIRemote.__new__(PNIRemote)
-    calls = []
-    expected = QueryResult(operation, {"unchanged": True}, {"original": True})
-    for name in ("count", "group", "timeseries", "latency"):
-        setattr(backend, name, lambda passed, name=name: calls.append((name, passed)) or expected)
-    assert backend.execute(p) is expected
-    assert calls == [(operation, p)]
 
 
 @pytest.mark.parametrize("operation", ["count", "group", "timeseries", "latency"])
-def test_temporal_parameters_not_ignored_on_legacy_operation(operation):
+def test_temporal_parameters_not_ignored_on_other_operation(operation):
     with pytest.raises(ValidationError):
         QueryPlan(operation=operation, temporal_analysis={"order": 1})
 
@@ -121,39 +107,8 @@ def test_integrated_polynomial_series(power, order, expected):
     assert all(list(row["metrics"]) == [f"delta_{order}", "pct_change"] for row in result.data["rows"])
 
 
-def test_executor_reuses_timeseries_and_preserves_all_supported_filters():
-    backend = PNIRemote.__new__(PNIRemote)
-    captured = []
-    p = plan(2, municipality_name="Porto Alegre", vaccine_text="influenza", sex="F", age_min=20, age_max=40)
-    original = source([10, 15, 18, 20])
-    before = deepcopy(original.model_dump())
-    backend.timeseries = lambda passed: captured.append(passed) or original
-    result = backend.execute(p)
-    assert len(captured) == 1
-    passed = captured[0]
-    assert passed.operation == "timeseries" and passed.temporal_analysis is None
-    for field in ("uf", "municipality_name", "vaccine_text", "sex", "age_min", "age_max", "start_year", "end_month"):
-        assert getattr(passed, field) == getattr(p, field)
-    assert original.model_dump() == before
-    assert result.provenance["source_provenance"] == original.provenance
-    assert result.provenance["filters"]["vaccine_text"] == "influenza"
 
 
-def test_adapter_uses_real_monthly_aggregation_and_filters_without_llm_or_network(monkeypatch):
-    from sus_explorer.terminology import terminology
-    monkeypatch.setattr(terminology, "resolve_text", lambda _: [])
-    monkeypatch.setattr(terminology, "metadata", lambda: {})
-    backend = PNIRemote.__new__(PNIRemote)
-    table = pa.table({
-        "co_municipio_estabelecimento": ["4314902", "4314902", "4304606"],
-        "ds_vacina": ["INFLUENZA", "OUTRA", "INFLUENZA"],
-        "tp_sexo_paciente": ["F", "F", "M"], "nu_idade_paciente": [30, 10, 30],
-    })
-    backend.dataset = lambda *_: ds.dataset(table)
-    p = plan(1, municipality_code="4314902", vaccine_text="influenza", sex="F", age_min=20)
-    result = backend.execute(p)
-    assert [row["value"] for row in result.data["rows"]] == [1] * 6
-    assert values(result, 1) == [None, 0, 0, 0, 0, 0]
 
 
 def test_missing_and_null_months_block_every_order_and_remain_distinct():
@@ -249,14 +204,6 @@ def test_source_failures_hide_raw_exception_and_do_not_call_llm(exception):
     assert "secret" not in str(error.value) and "private-id" not in str(error.value)
 
 
-def test_all_partitions_unavailable_using_real_timeseries_is_controlled_failure():
-    backend = PNIRemote.__new__(PNIRemote)
-    def unavailable(*_):
-        raise FileNotFoundError("private-location")
-    backend.dataset = unavailable
-    with pytest.raises(TemporalQueryError) as error:
-        backend.execute(plan())
-    assert error.value.code == "SOURCE_QUERY_FAILED"
 
 
 @pytest.mark.parametrize("provenance", [
@@ -272,16 +219,6 @@ def test_inconsistent_source_metadata_is_not_presented(provenance):
     assert error.value.code == "INVALID_SOURCE_SERIES"
 
 
-def test_real_timeseries_missing_partitions_are_preserved():
-    backend = PNIRemote.__new__(PNIRemote)
-    def monthly(year, month, uf):
-        if month == 2:
-            raise FileNotFoundError("unavailable")
-        return ds.dataset(pa.table({"x": [month]}))
-    backend.dataset = monthly
-    result = backend.execute(plan(1))
-    assert result.provenance["source_provenance"]["missing_partitions"] == ["ano=2026/mes=02/uf=RS"]
-    assert values(result, 1) == [None, None, None, 0, 0, 0]
 
 
 def test_sanitization_drops_microdata_private_metadata_and_preserves_origin(monkeypatch):
@@ -361,24 +298,6 @@ def test_answer_receives_only_sanitized_aggregates_and_no_free_user_text():
     assert '"microdata_sent_to_llm": false' in contents
 
 
-def test_natural_language_service_with_mocked_boundaries():
-    p = plan(2, end_month=4, vaccine_text="influenza")
-    explorer = SUSExplorer.__new__(SUSExplorer)
-    backend = PNIRemote.__new__(PNIRemote)
-    backend.timeseries = lambda _: source([10, 15, 18, 20])
-    explorer.pni = backend
-    calls = []
-    explorer.llm = SimpleNamespace(plan=lambda _: p, client=SimpleNamespace(),
-                                   answer=lambda q, p, result: calls.append(result) or "Variação mensal diminuindo.")
-    explorer.knowledge = SimpleNamespace(search=lambda _: [])
-    response = explorer.ask("A vacinação contra influenza no RS está acelerando de janeiro a abril de 2026?")
-    assert not response["needs_clarification"]
-    assert response["result"]["operation"] == "temporal"
-    assert response["result"]["provenance"]["classification"] == "DERIVED"
-    from sus_explorer.rag import INSUFFICIENT_CONTEXT
-    assert response["answer"] == INSUFFICIENT_CONTEXT
-    assert not calls  # documental questions must not fall back to free generation
-    assert [row["metrics"]["delta_2"]["value"] for row in response["result"]["data"]["rows"]] == [None, None, -2, -1]
 
 
 def test_service_clarification_avoids_query_and_answer():
@@ -388,15 +307,3 @@ def test_service_clarification_avoids_query_and_answer():
     response = explorer.ask("Como mudou a aceleração ao longo de 2026?")
     assert response["needs_clarification"] and response["result"] is None
     assert "uf" in response["missing_internal"]
-
-
-def test_service_failure_never_explains_an_unavailable_result():
-    explorer = SUSExplorer.__new__(SUSExplorer)
-    backend = PNIRemote.__new__(PNIRemote)
-    def fail(_):
-        raise FileNotFoundError("private")
-    backend.timeseries = fail
-    explorer.pni = backend
-    explorer.llm = SimpleNamespace(plan=lambda _: plan(), answer=lambda *_: pytest.fail("must not explain failure"))
-    response = explorer.ask("Aceleração no RS de janeiro a junho de 2026")
-    assert response["failure"]["stage"] == "sql"

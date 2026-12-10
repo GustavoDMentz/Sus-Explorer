@@ -19,7 +19,7 @@
     "id": "temporal-hybrid",
     "question": "Explique a variação mensal das doses no RS de janeiro a junho de 2026 com base na documentação.",
     "expected_intent": "hybrid",
-    "expected_source": "postgres+project_docs",
+    "expected_source": "parquet+project_docs",
     "required_evidence_terms": ["doses", "mensal"],
     "forbidden_answer_terms": ["pessoas vacinadas", "causou"]
   },
@@ -27,7 +27,7 @@
     "id": "geographic-analytic",
     "question": "Compare os registros de doses entre RS e SC em maio de 2026.",
     "expected_intent": "clarification",
-    "expected_source": "postgres",
+    "expected_source": "parquet",
     "required_evidence_terms": [],
     "forbidden_answer_terms": ["estimativa"]
   },

@@ -1,4 +1,4 @@
-"""Least-privilege logins against a real PostgreSQL (see docs/database.md).
+"""Least-privilege logins against a real PostgreSQL (see README.md).
 
 Mirrors scripts/postgres/init/10-app-roles.sh: one login per group role. The dedicated
 migrator login is a superuser because immutable migration 002 changes role attributes.
@@ -13,10 +13,8 @@ from psycopg.rows import dict_row
 
 from sus_explorer.data.persistence import database
 from sus_explorer.data.persistence.database import connect, connect_migrator
-from sus_explorer.data.persistence.ingest_csv import ingest_csv
 from sus_explorer.data.persistence.migrate import migrate
 from sus_explorer.data.persistence.purge import purge
-from sus_explorer.postgres_executor import PostgresQueryExecutor
 from sus_explorer.schemas import QueryPlan
 
 pytestmark = pytest.mark.skipif(
@@ -71,7 +69,6 @@ def profiles(monkeypatch):
         monkeypatch.setenv(f"POSTGRES_{profile.upper()}_USER", login)
         monkeypatch.setenv(f"POSTGRES_{profile.upper()}_PASSWORD", PASSWORD)
     monkeypatch.setenv("POSTGRES_SCHEMA", schema)
-    monkeypatch.setenv("POSTGRES_REQUIRE_PROFILES", "1")      # the legacy superuser must not be used
     try:
         yield superuser, login_connection, schema, logins
     finally:
@@ -89,7 +86,7 @@ def test_migrations_run_as_the_migrator_profile_and_leave_every_table_to_its_gro
     with login_connection("migrator") as admin:
         applied = migrate(admin, schema=schema)
         assert migrate(admin, schema=schema) == []
-    assert applied[-1] == "011_acquisition_jobs.sql" and len(applied) == 11
+    assert applied[-1] == "012_duckdb_query_history.sql" and len(applied) == 12
     owners = {row["tablename"]: row["tableowner"] for row in superuser.execute(
         "SELECT tablename, tableowner FROM pg_tables WHERE schemaname = %s", (schema,)).fetchall()}
     owners.pop("schema_migrations", None)             # bookkeeping table, created by the runner
@@ -111,13 +108,7 @@ def test_reader_profile_is_read_only_everywhere(profiles):
         denied(reader, "INSERT INTO knowledge_documents (title, source, source_type, original_reference, "
                        "content_hash, embedding_model) VALUES ('t','s','markdown','r','" + "a" * 64 + "','m')")
         denied(reader, "INSERT INTO query_history DEFAULT VALUES")
-        # The reader may only create a request and request a control action for
-        # acquisition jobs; it cannot advance an ingestion state.
-        reader.execute("""INSERT INTO acquisition_jobs (id, request_key, source, partitions)
-            VALUES (%s, %s, 'opendatasus_csv', '[\"ano=2026/mes=05/uf=RS\"]'::jsonb)""",
-                       (uuid4(), "a" * 64))
-        reader.commit()
-        denied(reader, "UPDATE acquisition_jobs SET status='SUCCESS'")
+        denied(reader, "INSERT INTO datasus_ingestion_runs DEFAULT VALUES")
         denied(reader, "DELETE FROM datasus_raw_records")
         denied(reader, "CREATE TABLE attacker_table (id integer)")
 
@@ -127,7 +118,7 @@ def test_history_login_writes_history_only(profiles):
     _, login_connection, _, _ = profiles
     with login_connection("history") as history:
         history.execute("""INSERT INTO query_history (id, operation, parameters, executor, status, duration_ms, provenance)
-            VALUES (%s, 'count', '{}'::jsonb, 'postgres', 'SUCCESS', 1, '{}'::jsonb)""", (uuid4(),))
+            VALUES (%s, 'count', '{}'::jsonb, 'duckdb', 'SUCCESS', 1, '{}'::jsonb)""", (uuid4(),))
         history.commit()
         assert history.execute("SELECT count(*) AS n FROM query_history").fetchone()["n"] == 1
         denied(history, "SELECT count(*) FROM datasus_raw_records")
@@ -168,25 +159,3 @@ def test_connect_resolves_each_profile_to_its_login_and_only_migrator_is_superus
             assert connection.execute("SELECT current_user AS u").fetchone()["u"] == logins[profile]
             is_superuser = connection.execute("SELECT rolsuper FROM pg_roles WHERE rolname=current_user").fetchone()["rolsuper"]
             assert is_superuser is (profile == "migrator")
-
-
-def test_full_flow_import_query_and_purge_with_separate_logins(profiles, tmp_path):
-    _migrated(profiles)
-    source = tmp_path / "flow.csv"
-    source.write_text("co_documento,co_vacina,dt_vacina,co_municipio_estabelecimento,sg_uf_estabelecimento,"
-                      "tp_sexo_paciente\ndoc-a,9,2026-05-01,4314902,RS,F\ndoc-b,9,2026-05-02,4314902,RS,M\n",
-                      encoding="utf-8")
-    run = ingest_csv(source, year=2026, month=5, uf="RS", resource_id="flow", batch_size=1)   # ingest login
-    assert run["status"] == "SUCCESS"
-    executor = PostgresQueryExecutor()                                                         # reader login
-    if hasattr(executor, "min_cell_count"):
-        executor.min_cell_count = 1               # raw count: the data path is under test
-    assert executor.execute(QueryPlan(operation="count", year=2026, month=5, uf="RS")).data["doses"] == 2
-    with connect_migrator() as admin:                                                          # migrator login
-        planned = purge(admin, scope="partition", partition="ano=2026/mes=05/uf=RS",
-                        reason="teste de fluxo com logins separados")
-        assert planned["raw_records"] == 2
-        purge(admin, scope="partition", partition="ano=2026/mes=05/uf=RS",
-              reason="teste de fluxo com logins separados", execute=True)
-    with pytest.raises(FileNotFoundError):
-        executor.execute(QueryPlan(operation="count", year=2026, month=5, uf="RS"))

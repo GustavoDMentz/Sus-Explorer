@@ -106,7 +106,7 @@ def test_public_health_question_does_not_match_product_document_domain():
     from sus_explorer.document_catalog import documentary_domain, profile_for
     from pathlib import Path
     assert documentary_domain("O que é o SUS e quais leis o regulamentam?") == "public_health"
-    assert profile_for(Path("docs/architecture.md"))["domain"] == "product"
+    assert profile_for(Path("README.md"))["domain"] == "product"
 
 
 def test_synthesis_rejects_numeric_or_technical_literals_absent_from_evidence():
@@ -165,13 +165,13 @@ def test_document_only_question_bypasses_analytical_planner():
 def test_reported_document_questions_bypass_analytical_planner(question):
     from sus_explorer.service import SUSExplorer
 
-    hit = {"document_id": 2, "chunk_index": 0, "title": "data-sources",
-           "original_reference": "data-sources.md", "score": 0.62,
-           "content": "Os dados públicos vêm dos ZIPs oficiais do OpenDataSUS para o SI-PNI."}
+    hit = {"document_id": 2, "chunk_index": 0, "title": "README",
+           "original_reference": "README.md", "score": 0.62,
+           "content": "As fontes de dados utilizadas pelo SUS Explorer são os CSVs oficiais do OpenDATASUS para o SI-PNI."}
     client = Mock()
     client.chat.return_value = json.dumps({
-        "quotes": [{"text": "Os dados públicos vêm dos ZIPs oficiais do OpenDataSUS para o SI-PNI.",
-                    "citation_id": "data-sources.md#chunk-0"}],
+        "answer": "Os dados vêm dos CSVs oficiais do OpenDATASUS para o SI-PNI.",
+        "citations": ["README.md#chunk-0"],
     })
     explorer = SUSExplorer.__new__(SUSExplorer)
     explorer.llm = SimpleNamespace(client=client, plan=Mock())
@@ -182,7 +182,7 @@ def test_reported_document_questions_bypass_analytical_planner(question):
     response = explorer.ask(question)
 
     assert response["plan"] == {"operation": "document"}
-    assert response["sources"][0]["citationId"] == "data-sources.md#chunk-0"
+    assert response["sources"][0]["citationId"] == "README.md#chunk-0"
     assert response["rag_diagnostics"]["intent"] == "document"
     assert response["rag_diagnostics"]["fallback_reason"] is None
     explorer.llm.plan.assert_not_called()

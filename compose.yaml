@@ -97,7 +97,6 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-sus_explorer}
       POSTGRES_MIGRATOR_USER: ${POSTGRES_MIGRATOR_USER:-sus_explorer_admin}
       POSTGRES_MIGRATOR_PASSWORD: ${POSTGRES_MIGRATOR_PASSWORD:?Set POSTGRES_MIGRATOR_PASSWORD in .env}
-      POSTGRES_REQUIRE_PROFILES: "1"
       POSTGRES_SCHEMA: ${POSTGRES_SCHEMA:-sus_explorer}
       POSTGRES_SSLMODE: disable
       POSTGRES_TRUSTED_INTERNAL_NETWORK: "1"
@@ -119,7 +118,6 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-sus_explorer}
       POSTGRES_MIGRATOR_USER: ${POSTGRES_MIGRATOR_USER:-sus_explorer_admin}
       POSTGRES_MIGRATOR_PASSWORD: ${POSTGRES_MIGRATOR_PASSWORD:?Set POSTGRES_MIGRATOR_PASSWORD in .env}
-      POSTGRES_REQUIRE_PROFILES: "1"
       POSTGRES_SCHEMA: ${POSTGRES_SCHEMA:-sus_explorer}
       POSTGRES_SSLMODE: disable
       POSTGRES_TRUSTED_INTERNAL_NETWORK: "1"
@@ -134,21 +132,18 @@ services:
       - python
       - -m
       - sus_explorer.data.persistence.index_knowledge
-      - docs
-      - docs/architecture.md
-      - docs/data-sources.md
-      - docs/analytics.md
-      - docs/demas-api.md
-      - docs/acquisition-jobs.md
-      - docs/official/constituicao-saude.md
-      - docs/official/lei-8080-1990.md
-      - docs/official/lei-8142-1990.md
+      - --reconcile-layout
+      - .
+      - README.md
+      - data/knowledge/legislation/constituicao-saude.md
+      - data/knowledge/legislation/lei-8080-1990.md
+      - data/knowledge/legislation/lei-8142-1990.md
 
-  acquisition-worker:
+  ingest-csv:
     build:
       context: .
       dockerfile: Dockerfile
-    restart: unless-stopped
+    profiles: ["ingest"]
     depends_on:
       postgres:
         condition: service_healthy
@@ -160,31 +155,23 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-sus_explorer}
       POSTGRES_INGEST_USER: ${POSTGRES_INGEST_USER:-sus_explorer_ingest}
       POSTGRES_INGEST_PASSWORD: ${POSTGRES_INGEST_PASSWORD:?Set POSTGRES_INGEST_PASSWORD in .env}
-      POSTGRES_REQUIRE_PROFILES: "1"
       POSTGRES_SCHEMA: ${POSTGRES_SCHEMA:-sus_explorer}
       POSTGRES_SSLMODE: disable
       POSTGRES_TRUSTED_INTERNAL_NETWORK: "1"
-      ACQUISITION_STAGING_DIR: /staging
+      RAW_DATA_DIR: /data/raw
       PARQUET_DATA_DIR: /data/vacinacao
       DUCKDB_TEMP_DIRECTORY: /data/duckdb-tmp
       DUCKDB_MEMORY_LIMIT: ${DUCKDB_MEMORY_LIMIT:-4GB}
       DUCKDB_THREADS: ${DUCKDB_THREADS:-2}
       ETL_TRANSFORM_WORKERS: ${ETL_TRANSFORM_WORKERS:-2}
-      ACQUISITION_POLL_SECONDS: ${ACQUISITION_POLL_SECONDS:-3}
-      ACQUISITION_LEASE_SECONDS: ${ACQUISITION_LEASE_SECONDS:-900}
-      ACQUISITION_MAX_CONCURRENT_JOBS: ${ACQUISITION_MAX_CONCURRENT_JOBS:-1}
-      ACQUISITION_MIN_FREE_GIB: ${ACQUISITION_MIN_FREE_GIB:-8}
-      ACQUISITION_DELETE_STAGING_AFTER_SUCCESS: ${ACQUISITION_DELETE_STAGING_AFTER_SUCCESS:-1}
-      HISTORICAL_POPULATION_ENABLED: ${HISTORICAL_POPULATION_ENABLED:-0}
-      HISTORICAL_POPULATION_DISCOVERY_SECONDS: ${HISTORICAL_POPULATION_DISCOVERY_SECONDS:-900}
       POSTGRES_INGEST_STATEMENT_TIMEOUT_MS: ${POSTGRES_INGEST_STATEMENT_TIMEOUT_MS:-300000}
     volumes:
-      - ${ACQUISITION_STAGING_DIR:-D:/SUS-Explorer/staging}:/staging
-      - ${PARQUET_DATA_DIR:-D:/sus-explorer-data/vacinacao}:/data/vacinacao
-      - ${DUCKDB_TEMP_DIRECTORY:-D:/sus-explorer-data/duckdb-tmp}:/data/duckdb-tmp
-    mem_limit: ${ACQUISITION_WORKER_MEMORY_LIMIT:-2g}
-    command: ["python", "-m", "sus_explorer.acquisition_worker"]
-
+      - ${RAW_DATA_DIR:-./data/raw}:/data/raw:ro
+      - ${PARQUET_DATA_DIR:-./data/parquet}:/data/vacinacao
+      - ${DUCKDB_TEMP_DIRECTORY:-./data/staging/duckdb-tmp}:/data/duckdb-tmp
+    mem_limit: ${INGEST_MEMORY_LIMIT:-2g}
+    entrypoint: ["python", "-m", "sus_explorer.data.persistence.local_csv"]
+    command: ["--help"]
   app:
     build:
       context: .
@@ -207,16 +194,9 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-sus_explorer}
       POSTGRES_READER_USER: ${POSTGRES_READER_USER:-sus_explorer_app}
       POSTGRES_READER_PASSWORD: ${POSTGRES_READER_PASSWORD:?Set POSTGRES_READER_PASSWORD in .env}
-      POSTGRES_REQUIRE_PROFILES: "1"
       POSTGRES_SCHEMA: ${POSTGRES_SCHEMA:-sus_explorer}
       POSTGRES_SSLMODE: disable
       POSTGRES_TRUSTED_INTERNAL_NETWORK: "1"
-      SUS_EXPLORER_DATA_PROVIDER: ${SUS_EXPLORER_DATA_PROVIDER:-auto}
-      OPEN_DATA_SUS_API_BASE_URL: ${OPEN_DATA_SUS_API_BASE_URL:-https://apidadosabertos.saude.gov.br}
-      OPEN_DATA_SUS_API_PAGE_SIZE: ${OPEN_DATA_SUS_API_PAGE_SIZE:-1000}
-      OPEN_DATA_SUS_API_MAX_PAGES: ${OPEN_DATA_SUS_API_MAX_PAGES:-10}
-      OPEN_DATA_SUS_API_TIMEOUT_SECONDS: ${OPEN_DATA_SUS_API_TIMEOUT_SECONDS:-30}
-      ACQUISITION_STAGING_DIR: /staging
       PARQUET_DATA_DIR: /data/vacinacao
       DUCKDB_TEMP_DIRECTORY: /data/duckdb-tmp
       DUCKDB_MEMORY_LIMIT: ${DUCKDB_MEMORY_LIMIT:-4GB}
@@ -242,9 +222,8 @@ services:
     ports:
       - "127.0.0.1:8501:8501"
     volumes:
-      - ${ACQUISITION_STAGING_DIR:-D:/SUS-Explorer/staging}:/staging:ro
-      - ${PARQUET_DATA_DIR:-D:/sus-explorer-data/vacinacao}:/data/vacinacao:ro
-      - ${DUCKDB_TEMP_DIRECTORY:-D:/sus-explorer-data/duckdb-tmp}:/data/duckdb-tmp
+      - ${PARQUET_DATA_DIR:-./data/parquet}:/data/vacinacao:ro
+      - ${DUCKDB_TEMP_DIRECTORY:-./data/staging/duckdb-tmp}:/data/duckdb-tmp
     command:
       - streamlit
       - run

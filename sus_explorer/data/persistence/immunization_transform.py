@@ -1,4 +1,4 @@
-"""Shared SI-PNI row validation for legacy migration and direct imports."""
+"""SI-PNI row validation for local CSV ingestion."""
 from __future__ import annotations
 import re
 import json

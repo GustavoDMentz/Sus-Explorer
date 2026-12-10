@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 from sus_explorer.schemas import QueryPlan
-from sus_explorer.pni import QueryResult
+from sus_explorer.query_result import QueryResult
 from sus_explorer.analytics.temporal_query import execute_temporal, temporal_answer_payload, TemporalQueryError, SOURCE_LABEL
 from sus_explorer.analytics.yoy import add_yoy
 from sus_explorer.streamlit_views import monthly_chart
@@ -138,7 +138,7 @@ def test_decimal_precision_and_large_integers():
     assert result.data['rows'][2]['metrics']['yoy_pct']['value']=='100/3'
 
 
-def test_planner_schema_mocks_recognize_yoy_and_legacy_default():
+def test_planner_schema_mocks_recognize_yoy_and_default():
     assert QueryPlan.model_validate(plan().model_dump()).temporal_analysis.comparison=='yoy'
     old=plan().model_dump();del old['temporal_analysis']['comparison']
     assert QueryPlan.model_validate(old).temporal_analysis.comparison=='mom'
@@ -225,22 +225,6 @@ def test_earliest_main_year_has_explicit_reference_not_invented_observations():
     assert queries[1].start_year==2019
     assert result.provenance['yoy']['reference_query']['start_year']==2019
     assert result.data['rows'][0]['metrics']['yoy_pct']['reference_value'] is None
-
-
-def test_real_pyarrow_backend_keeps_same_sex_and_vaccine_filters():
-    import pyarrow as pa
-    import pyarrow.dataset as ds
-    from sus_explorer.pni import PNIRemote
-    backend=PNIRemote.__new__(PNIRemote)
-    def dataset(year,month,uf):
-        n=month * (2 if year==2026 else 1)
-        return ds.dataset(pa.table({'co_vacina':['33']*n+['33','99'],
-                                    'tp_sexo_paciente':['F']*n+['M','F']}))
-    backend.dataset=dataset
-    result=backend.execute(plan(vaccine_code='33',sex='F'))
-    assert [r['value'] for r in result.data['rows']]==[2,4,6]
-    assert [r['metrics']['yoy_pct']['reference_value'] for r in result.data['rows']]==[1,2,3]
-    assert [r['metrics']['yoy_pct']['value'] for r in result.data['rows']]==['100']*3
 
 
 def test_yoy_resolved_vaccine_mismatch_is_rejected():

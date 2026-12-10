@@ -6,20 +6,17 @@ mostra a entrada e o resultado real do código que está na `master`.
     python scripts/demo_security.py
 
 A parte que depende de PostgreSQL (privilégios por login, troca atômica, expurgo) é provada
-pelos testes de integração; veja docs/security.md.
+pelos testes de integração; veja README.md.
 """
 from __future__ import annotations
 
-import io
 import sys
-import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from sus_explorer import disclosure  # noqa: E402
 from sus_explorer.data.persistence.immunization_transform import project  # noqa: E402
-from sus_explorer.data.zip_guard import UnsafeZipError, check_archive  # noqa: E402
 from sus_explorer.operational_logging import redact, sanitize_text  # noqa: E402
 from sus_explorer.schemas import QueryPlan  # noqa: E402
 from sus_explorer.text_safety import strip_remote_images  # noqa: E402
@@ -76,35 +73,13 @@ def payload_allowlist() -> None:
     print("  descartadas        :", sorted(set(row) - set(payload)))
 
 
-def zips() -> None:
-    section("5. Leitura de ZIP (zip-slip e zip bomb)")
-
-    def make(members, compression=zipfile.ZIP_STORED):
-        buffer = io.BytesIO()
-        with zipfile.ZipFile(buffer, "w", compression) as archive:
-            for name, data in members:
-                archive.writestr(name, data)
-        buffer.seek(0)
-        return zipfile.ZipFile(buffer)
-
-    cases = (("normal", make([("a.csv", b"x")]), "a.csv"),
-             ("zip-slip", make([("../evil.csv", b"x")]), None),
-             ("zip bomb (5 MB de zeros)", make([("a.csv", b"0" * 5_000_000)], zipfile.ZIP_DEFLATED), "a.csv"))
-    for label, archive, member in cases:
-        try:
-            check_archive(archive, member)
-            print(f"  {label:26} -> aceito")
-        except UnsafeZipError as exc:
-            print(f"  {label:26} -> recusado: {exc}")
-
-
 def images() -> None:
-    section("6. Imagens remotas em texto de terceiros (beacon)")
+    section("5. Imagens remotas em texto de terceiros (beacon)")
     text = "veja ![x](https://evil.example/p.png) e [link](https://example.org)"
     print(f"  {text!r}\n  -> {strip_remote_images(text)!r}")
 
 
 if __name__ == "__main__":
-    for step in (logs, plan_bounds, disclosure_control, payload_allowlist, zips, images):
+    for step in (logs, plan_bounds, disclosure_control, payload_allowlist, images):
         step()
     print("\nOK: todos os controles acima rodaram offline com dados sintéticos.")

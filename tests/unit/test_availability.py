@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
-from sus_explorer.availability import (inspect_availability, official_status, api_capability,
+from sus_explorer.availability import (inspect_availability, official_status,
                                        official_catalogue, _catalogue_cache)
 
 
@@ -21,29 +21,43 @@ def test_separates_local_absence_from_located_official_resource():
     result = inspect_availability(uf="RS", year=2026, connect_db=lambda: database([]),
                                   catalogue=lambda _years: manifest)
     may = result["rows"][4]
-    assert may["Disponibilidade local"] == "Dados não adquiridos"
+    assert may["Disponibilidade local"] == "Dados não processados"
     assert may["Fonte oficial"] == "Recurso oficial localizado"
     assert may["Registros locais"] is None
 
 
-def test_marks_running_and_reconciled_local_states_without_remote_call():
+def test_marks_running_and_reconciled_local_states_without_remote_call(monkeypatch):
+    monkeypatch.setattr("sus_explorer.availability.published_path", lambda metadata: "published.parquet")
     records = [
         {"status": "RUNNING", "records_received": 4, "updated_at": datetime.now(timezone.utc),
-         "finished_at": None, "metadata": {"partition": "ano=2026/mes=05/uf=RS"}},
-        {"status": "SUCCESS", "records_received": 9, "updated_at": None,
+         "finished_at": None, "metadata": {"partition": "ano=2026/mes=05/uf=RS", "storage": "parquet"}},
+        {"status": "SUCCESS", "records_received": 9, "records_inserted": 9, "updated_at": None,
          "finished_at": datetime.now(timezone.utc),
-         "metadata": {"partition": "ano=2026/mes=06/uf=RS", "source_rows": 9}},
+         "metadata": {"partition": "ano=2026/mes=06/uf=RS", "storage": "parquet", "source_rows": 9, "parquet_rows": 9}},
     ]
     result = inspect_availability(uf="RS", year=2026, connect_db=lambda: database(records))
     assert result["remote_checked"] is False
-    assert result["rows"][4]["Disponibilidade local"] == "Aquisição em andamento"
+    assert result["rows"][4]["Disponibilidade local"] == "Ingestão em andamento"
     assert result["rows"][5]["Disponibilidade local"] == "Dados disponíveis e reconciliados"
 
 
-def test_remote_failure_and_api_capability_are_not_collapsed():
+def test_remote_failure_is_not_local_zero():
     assert official_status(None, catalogue_ok=False)[0] == "Fonte temporariamente indisponível"
-    assert api_capability(2021) == "Consulta parcialmente suportada"
-    assert api_capability(2026) == "Consulta não suportada para esta UF"
+
+
+def test_failed_retry_does_not_hide_published_partition(monkeypatch):
+    monkeypatch.setattr("sus_explorer.availability.published_path", lambda metadata: "published.parquet")
+    partition = "ano=2026/mes=05/uf=RS"
+    records = [
+        {"id": 2, "status": "FAILED", "records_received": 0,
+         "metadata": {"partition": partition, "storage": "parquet"}},
+        {"id": 1, "status": "SUCCESS", "records_received": 9, "records_inserted": 9,
+         "metadata": {"partition": partition, "storage": "parquet", "source_rows": 9,
+                      "parquet_rows": 9}},
+    ]
+    result = inspect_availability(uf="RS", year=2026, connect_db=lambda: database(records))
+    assert result["rows"][4]["Disponibilidade local"] == "Dados disponíveis e reconciliados"
+    assert result["rows"][4]["Registros locais"] == 9
 
 
 def test_manual_refresh_bypasses_the_fifteen_minute_catalogue_cache():

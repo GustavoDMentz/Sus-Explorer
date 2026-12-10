@@ -1,7 +1,6 @@
 import pytest
 
 from sus_explorer import disclosure
-from sus_explorer.postgres_executor import PostgresQueryExecutor
 from sus_explorer.schemas import QueryPlan
 
 K = 5
@@ -86,53 +85,6 @@ def test_latency_percentiles_are_suppressed_for_few_records():
 ])
 def test_age_filters_snap_outward_to_five_year_bands(age_min, age_max, expected):
     assert disclosure.snap_age_range(age_min, age_max) == expected
-
-
-class FakeDb:
-    """Minimal connection: one ready partition and a configurable count."""
-
-    def __init__(self, count):
-        self.count = count
-        self.queries = []
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        return False
-
-    def execute(self, query, values=()):
-        self.queries.append((query, values))
-        return self
-
-    def fetchone(self):
-        return {"n": self.count}
-
-    def fetchall(self):
-        return []
-
-
-def executor_with(count):
-    executor = PostgresQueryExecutor(connect_db=lambda: FakeDb(count))
-    executor._ready = lambda db, plan: ([{"id": 1, "metadata": {"partition": "ano=2026/mes=05/uf=RS"},
-                                          "source": "s"}], [])
-    return executor
-
-
-def test_executor_suppresses_small_counts_and_warns():
-    result = executor_with(3).execute(QueryPlan(operation="count", year=2026, month=5, uf="RS"))
-    assert result.data["doses"] is None
-    assert any("suprimidos" in w for w in result.warnings)
-    assert result.provenance["disclosure_control"] == {"min_cell_count": 5, "suppressed_cells": 1,
-                                                       "age_band_years": 5}
-
-
-def test_executor_keeps_large_counts_and_the_age_band_is_widened_with_a_warning():
-    plan = QueryPlan(operation="count", year=2026, month=5, uf="RS", age_min=87, age_max=87)
-    result = executor_with(50).execute(plan)
-    assert result.data["doses"] == 50
-    assert any("85–89" in w for w in result.warnings)
-    assert result.provenance["disclosure_control"]["suppressed_cells"] == 0
 
 
 def test_temporal_series_treats_a_suppressed_month_as_unavailable_and_keeps_the_notice():

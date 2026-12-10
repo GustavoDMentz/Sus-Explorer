@@ -13,3 +13,7 @@ tests
 scripts
 *.parquet
 *.csv
+data/raw
+data/parquet
+data/staging
+data/audit
