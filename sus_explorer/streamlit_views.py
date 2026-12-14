@@ -10,9 +10,8 @@ import pandas as pd
 import streamlit as st
 
 from .text_safety import strip_remote_images
-from .streamlit_provenance import (PROVENANCE_STYLES, NEUTRAL_REFERENCE,
-    provenance_label, render_provenance_legend, install_provenance_styles,
-    provenance_heading, provenance_metric, style_provenance_table, documented_enrichment, badge_html)
+from .streamlit_provenance import PROVENANCE_STYLES, NEUTRAL_REFERENCE
+from .answer_format import number, count_answer, group_answer
 
 
 LABELS = {1: 'Variação mensal', 2: 'Mudança na variação mensal',
@@ -74,7 +73,7 @@ def percent_display(value):
     ratio = Fraction(value)
     with localcontext() as context:
         context.prec = max(40, len(str(abs(ratio.numerator))) + len(str(ratio.denominator)) + 4)
-        return f"{Decimal(ratio.numerator) / Decimal(ratio.denominator):.2f}"
+        return number(Decimal(ratio.numerator) / Decimal(ratio.denominator), 2)
 
 
 def monthly_chart(result, key=None, *, show_extreme=True):
@@ -104,11 +103,10 @@ def monthly_chart(result, key=None, *, show_extreme=True):
                             'Valor': number, 'Valor visual': min(number, 100) if percent_key and not show_extreme else number,
                             'Interrompida': bool(percent_key and not show_extreme and Fraction(value) > 100),
                             'Anotação': percent_display(value) + '%' if percent_key else '',
+                            'Valor formatado': percent_display(value) + '%' if percent_key else dose_display(value),
                             'Exato': str(value), 'Trecho': str(segment),
                             'Unidade': '%' if percent_key else metric.get('unit', result.get('provenance', {}).get('units', {}).get(key, 'doses/registros')),
-                            'Origem': provenance_label('DERIVED' if key else 'DIRECT'),
                             'Direção': 'Aumento' if number > 0 else 'Redução' if number < 0 else 'Sem mudança',
-                            'Referência': result.get('provenance', {}).get('yoy', {}).get('reference_series_ref', 'Referência YoY') if key in ('yoy_pct', 'yoy_delta') else result.get('provenance', {}).get('source_series_ref', 'Série agregada de origem'),
                             'Diferença absoluta': str(row.get('metrics', {}).get('yoy_delta', {}).get('value')) if key == 'yoy_pct' else str(metric.get('absolute_change', row.get('metrics', {}).get('delta_1', {}).get('value', '—'))),
                             'Mês de referência': metric.get('reference_period', 'Mês anterior' if key else '—'),
                             'Volume de referência': str(metric.get('reference_value', '—'))})
@@ -124,7 +122,7 @@ def monthly_chart(result, key=None, *, show_extreme=True):
     chart = chart.encode(
         x=alt.X('Período:T', title=None, scale=alt.Scale(domain=[pd.Period(rows[0]['period'],freq='M').to_timestamp().isoformat(),pd.Period(rows[-1]['period'],freq='M').to_timestamp().isoformat()]), axis=alt.Axis(values=[pd.Period(r['period'],freq='M').to_timestamp() for r in rows[::max(1, math.ceil(len(rows)/8))]], labelAngle=0, labelExpr="['jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez'][month(datum.value)] + '/' + timeFormat(datum.value, '%y')")),
         y=alt.Y('Valor visual:Q', title='Variação (%)' if percent_key else 'Doses (YoY)' if key == 'yoy_delta' else result.get('provenance', {}).get('units', {}).get(key, 'Doses/registros'), scale=alt.Scale(zero=True, domain=[min(-100, frame['Valor visual'].min()), 100]) if percent_key and not show_extreme else alt.Scale(zero=True), axis=alt.Axis(grid=True, labelFontSize=12)),
-        detail='Trecho:N', tooltip=['Mês:N', alt.Tooltip('Valor:Q', format='.2f'), 'Exato:N', 'Unidade:N', 'Origem:N', 'Direção:N', 'Referência:N', 'Diferença absoluta:N', 'Mês de referência:N', 'Volume de referência:N'],
+        detail='Trecho:N', tooltip=['Mês:N', 'Valor formatado:N', 'Unidade:N', 'Direção:N', 'Mês de referência:N'],
     ).properties(height=340).configure_axis(labelFontSize=12, titleFontSize=13).configure_view(stroke=None)
     if percent_key and not show_extreme and frame['Interrompida'].any():
         base = chart.copy()
@@ -135,7 +133,7 @@ def monthly_chart(result, key=None, *, show_extreme=True):
         annotation = alt.Chart().transform_filter('datum.Interrompida').mark_text(
             color=NEUTRAL_REFERENCE, fontSize=20, fontWeight='bold', dy=-18
         ).encode(x=base.encoding.x, y=alt.Y('Valor visual:Q'), text='Anotação:N',
-                 tooltip=[alt.Tooltip('Exato:N', title='Percentual exato (%)'), 'Mês:N'])
+                 tooltip=['Valor formatado:N', 'Mês:N'])
         return alt.layer(base, interruption, annotation, data=frame).properties(
             padding={'top':35, 'bottom':10, 'left':10, 'right':10}
         ).configure_axis(labelFontSize=12, titleFontSize=13).configure_view(stroke=None)
@@ -160,11 +158,11 @@ def dose_display(value):
         return '—'
     exact = Fraction(value)
     if exact.denominator == 1:
-        return f'{exact.numerator:,}'.replace(',', '.')
+        return number(exact.numerator)
     with localcontext() as context:
         context.prec = max(40, len(str(abs(exact.numerator))) + len(str(exact.denominator)) + 4)
         decimal = Decimal(exact.numerator) / Decimal(exact.denominator)
-        return format(decimal, 'f').rstrip('0').rstrip('.').replace('.', ',')
+        return number(format(decimal, 'f').rstrip('0').rstrip('.'))
 
 
 def contextual_summary(summary):
@@ -213,19 +211,19 @@ def render_monthly(payload, question='', comparison_executor=None):
                   else row.get('value' if temporal else 'doses'),
                   'observation_status': row.get('observation_status')} for row in rows]
     summary = result['data'].get('summary') or summarize_series(canonical)
-    st.subheader(question or 'Análise mensal')
+    if payload.get('answer'):
+        st.markdown(strip_remote_images(payload['answer']))
+    st.subheader('Análise mensal')
     st.caption(f"{month_label(rows[0]['period'])} — {month_label(rows[-1]['period'])} · Doses/registros, não pessoas vacinadas")
-    st.subheader('Resumo')
-    cards = st.columns(3)
-    provenance_metric(cards[0], 'Total observado' + (' (parcial)' if summary['total_is_partial'] else ''), dose_display(summary['observed_total']), 'DERIVED', 'total')
-    provenance_metric(cards[1], 'Maior volume mensal', dose_display(summary['peak']['value']), 'DIRECT', 'peak')
-    cards[1].caption(', '.join(month_label(p) for p in summary['peak']['periods']) or 'Indisponível')
-    greatest = summary['greatest_absolute_changes']
-    provenance_metric(cards[2], 'Maior mudança mensal absoluta', dose_display(greatest[0]['absolute_change']) if greatest else '—', 'DERIVED', 'change')
-    cards[2].caption('; '.join(f"{month_label(t['from_period'])} → {month_label(t['period'])}" for t in greatest) or 'Sem par consecutivo disponível')
+    with st.expander('Resumo da série'):
+        st.write('Total observado' + (' (parcial)' if summary['total_is_partial'] else '') + ': **' + dose_display(summary['observed_total']) + '** registros de vacinação.')
+        st.write('Maior volume mensal: **' + dose_display(summary['peak']['value']) + '** em ' + (', '.join(month_label(p) for p in summary['peak']['periods']) or 'período indisponível') + '.')
+        greatest = summary['greatest_absolute_changes']
+        if greatest:
+            st.caption('Maior mudança mensal absoluta: ' + dose_display(greatest[0]['absolute_change']) + ' registros (' + ', '.join(f"{month_label(t['from_period'])} → {month_label(t['period'])}" for t in greatest) + ').')
     st.caption(f"{summary['observed_months']} meses observados · {summary['unavailable_months']} meses indisponíveis")
 
-    provenance_heading('Volume mensal', 'DIRECT', 'volume_heading')
+    st.subheader('Volume mensal')
     chart = monthly_chart(result)
     if chart is not None:
         st.altair_chart(chart, width='stretch')
@@ -236,7 +234,7 @@ def render_monthly(payload, question='', comparison_executor=None):
         st.info('Sem dados: ' + ', '.join(missing) + '. Ausência não significa zero.')
 
     if temporal:
-        provenance_heading('Dinâmica mensal', 'DERIVED', 'dynamics_heading')
+        st.subheader('Dinâmica mensal')
         order = provenance['order']
         comparison_options = ['Mensal (MoM)', 'Interanual (YoY)']
         comparison = st.selectbox('Base da comparação', comparison_options,
@@ -292,10 +290,8 @@ def render_monthly(payload, question='', comparison_executor=None):
         else:
             st.info('Não há barras calculáveis nesta visão. Consulte os destaques e os detalhes científicos.')
 
-    provenance_heading('Interpretação', 'DERIVED', 'interpretation_heading')
+    st.subheader('Interpretação')
     st.write(contextual_summary(summary))
-    if payload.get('answer'):
-        st.write(strip_remote_images(payload['answer']))
     render_document_sources(payload)
     if temporal and yoy and yoy_available:
         available_yoy = [r for r in rows if r['metrics']['yoy_pct']['value'] is not None]
@@ -310,22 +306,20 @@ def render_monthly(payload, question='', comparison_executor=None):
         st.caption('O padrão pode ser compatível com uma dinâmica sazonal de vacinação, mas os dados de doses aplicadas, isoladamente, não permitem atribuir as mudanças à campanha nem confirmar sazonalidade.')
     st.caption('Descrição dos volumes observados; não demonstra causalidade, cobertura vacinal ou significância estatística.')
 
-    with st.expander('Detalhes científicos · tabela exata e proveniência'):
+    with st.expander('Detalhes científicos e tabela exata'):
         table = monthly_table(result)
-        classes = {column: ('DIRECT' if '(DIRECT)' in column else 'DERIVED')
-                   for column in table.columns if '(DIRECT)' in column or '(DERIVED)' in column}
-        st.caption('Colunas: DIRECT — Observado; DERIVED — Calculado. Valores exatos, sem alteração.')
-        st.dataframe(style_provenance_table(table, classes), hide_index=True, width='stretch')
+        display_table = table.rename(columns=lambda column: column.replace(' (DIRECT)', '').replace(' (DERIVED)', ''))
+        st.dataframe(display_table, hide_index=True, width='stretch')
         if temporal:
             st.caption(f"Diferença solicitada: {provenance['formula']} · {provenance['units'][f'delta_{provenance['order']}']}")
             st.caption('Uma segunda diferença negativa pode representar crescimento ainda positivo, porém desacelerando.')
         if provenance.get('yoy'):
             reference = provenance['yoy']
-            st.caption(f"Referência YoY separada: {reference['reference_period']['start']} a {reference['reference_period']['end']} · mesmos filtros · {reference['reference_series_ref']}")
+            st.caption(f"Referência interanual: {reference['reference_period']['start']} a {reference['reference_period']['end']}, com os mesmos filtros.")
         st.caption('Nulls não são zero; diferenças não atravessam lacunas. Números sem representação segura no navegador permanecem na tabela exata.')
         for warning in result.get('warnings', []):
             st.warning(warning)
-        st.download_button('Baixar tabela CSV', table.to_csv(index=False).encode('utf-8-sig'), 'sus_explorer_mensal.csv', 'text/csv', on_click='ignore')
+        st.download_button('Baixar tabela CSV', display_table.to_csv(index=False).encode('utf-8-sig'), 'sus_explorer_mensal.csv', 'text/csv', on_click='ignore')
 
 
 def render_document_sources(payload):
@@ -335,53 +329,79 @@ def render_document_sources(payload):
                 label = source['title']
                 if source.get('organization'):
                     label += " · " + source['organization']
+                if source.get('section'):
+                    label += " · " + source['section']
                 if source.get('reference'):
-                    label += " · " + source['reference']
-                st.write(strip_remote_images(label))
+                    st.markdown(f"[{label}]({source['reference']})")
+                else:
+                    st.write(strip_remote_images(label))
+
+
+def render_analytic_source(payload):
+    plan = payload.get('plan') or {}
+    if not plan:
+        return
+    interval = (f"{plan['start_month']:02d}/{plan['start_year']} a {plan['end_month']:02d}/{plan['end_year']}"
+                if all(plan.get(name) is not None for name in ('start_month', 'start_year', 'end_month', 'end_year')) else None)
+    filters = [f"Competência: {plan['month']:02d}/{plan['year']}" if plan.get('month') and plan.get('year') else f"Ano: {plan['year']}" if plan.get('year') else None,
+               f"Período: {interval}" if interval else None,
+               f"Abrangência: {plan.get('uf') or 'Brasil'}", "Métrica: doses/registros",
+               f"Município: {plan['municipality_name']}" if plan.get('municipality_name') else None,
+               f"Vacina: {plan['vaccine_text']}" if plan.get('vaccine_text') else None,
+               f"Código da vacina: {plan['vaccine_code']}" if plan.get('vaccine_code') else None,
+               f"Sexo: {plan['sex']}" if plan.get('sex') else None,
+               f"Idade mínima: {plan['age_min']}" if plan.get('age_min') is not None else None,
+               f"Idade máxima: {plan['age_max']}" if plan.get('age_max') is not None else None,
+               f"Agrupamento: {plan['group_by']}" if plan.get('group_by') else None]
+    with st.expander('Origem e recorte dos dados'):
+        st.write('Registros oficiais SI-PNI em arquivos Parquet, consultados com DuckDB.')
+        st.write(' · '.join(item for item in filters if item))
 
 
 def render_result(payload, question='', comparison_executor=None):
-    install_provenance_styles()
-    render_provenance_legend()
     result = payload.get('result') or {}
     operation = result.get('operation')
     if operation in ('timeseries', 'temporal') and result.get('data', {}).get('rows'):
         render_monthly(payload, question, comparison_executor)
+        render_analytic_source(payload)
         return
-    data, provenance = result.get('data', {}), result.get('provenance', {})
-    origin = provenance.get('source_provenance', provenance)
+    data = result.get('data', {})
+    plan = payload.get('plan') or {}
     if operation == 'count':
-        provenance_metric(st, 'Doses/registros', data.get('count_display') if data.get('suppressed') else str(data.get('doses', '—')), 'DIRECT', 'count')
+        answer = (count_answer(plan, data) if plan.get('operation') == 'count'
+                  and payload.get('intent') != 'hybrid' else payload.get('answer') or 'Resultado indisponível.')
+        st.markdown(strip_remote_images(answer))
     elif operation == 'group' and data.get('rows'):
         rows = data['rows']
-        table = pd.DataFrame(rows)
-        if 'count_display' in table.columns:      # suppressed small cells: show the label, not None
-            table['count'] = [d if d else c for c, d in zip(table['count'], table['count_display'])]
-            table = table.drop(columns=['count_display'])
         labels = [str(row.get('official_display') or row.get('value') or row.get('code') or row.get('display') or '—') for row in rows]
-        frame = pd.DataFrame({'Grupo': labels, 'Doses/registros': [chart_number(row['count']) for row in rows],
-                              'Origem': provenance_label('DIRECT')})
-        provenance_heading('Doses/registros por grupo', 'DIRECT', 'group_heading')
+        frame = pd.DataFrame({'Grupo': labels, 'Registros de vacinação': [chart_number(row['count']) for row in rows]})
+        answer = (group_answer(plan, data) if plan.get('operation') == 'group'
+                  and payload.get('intent') != 'hybrid' else payload.get('answer'))
+        if answer:
+            st.markdown(strip_remote_images(answer))
+        st.subheader('Registros por grupo')
         st.altair_chart(alt.Chart(frame).mark_bar(color=PROVENANCE_STYLES['DIRECT']['color']).encode(
-            x='Doses/registros:Q', y=alt.Y('Grupo:N', sort='-x'), tooltip=['Grupo', 'Doses/registros', 'Origem']), width='stretch')
-        enriched = {(i, column) for i, row in enumerate(rows) if documented_enrichment(row)
-                    for column in ('definition', 'definition_source') if column in table.columns}
-        if enriched:
-            st.markdown(badge_html('ENRICHED'), unsafe_allow_html=True)
-            st.caption('Somente as definições acompanhadas de fonte externa são contextualizadas. As contagens continuam DIRECT — Observado.')
-        st.dataframe(style_provenance_table(table.astype(str), {'count': 'DIRECT'}, enriched), hide_index=True, width='stretch')
+            x='Registros de vacinação:Q', y=alt.Y('Grupo:N', sort='-x'), tooltip=['Grupo', 'Registros de vacinação']), width='stretch')
+        table_rows = []
+        for label, row in zip(labels, rows):
+            entry = {'Grupo': label, 'Registros de vacinação':
+                     number(row['count']) if row.get('count') is not None else row.get('count_display') or 'valor suprimido'}
+            if row.get('definition') and row.get('definition_source') and not row.get('conflict'):
+                entry['Definição'] = row['definition']
+                entry['Fonte da definição'] = row['definition_source']
+            table_rows.append(entry)
+        st.dataframe(pd.DataFrame(table_rows), hide_index=True, width='stretch')
     elif operation == 'latency':
-        provenance_heading('Latência operacional · dias', 'DERIVED', 'latency_heading')
+        st.subheader('Latência operacional em dias')
         columns = st.columns(3)
         for column, key, label in zip(columns, ('median_days', 'p90_days', 'p95_days'),
                                       ('Mediana', 'P90', 'P95')):
             value = data.get(key)
-            provenance_metric(column, label, str(value) if value is not None else '—', 'DERIVED', f'latency_{key}')
-        st.caption(f"Registros válidos: {data.get('count_display') if data.get('suppressed') else data.get('n_valid', '—')}")
-    st.subheader('Interpretação')
-    st.write(percentage_summary(data['rows']) if operation == 'temporal' and any('pct_change' in r.get('metrics', {}) for r in data.get('rows', [])) else payload.get('answer') or 'Nenhuma interpretação disponível.')
+            column.metric(label, number(value) if value is not None else '—')
+        st.caption(f"Registros válidos: {data.get('count_display') if data.get('suppressed') else number(data.get('n_valid'))}")
+    if operation not in ('count', 'group', 'latency') and payload.get('answer'):
+        st.markdown(strip_remote_images(payload['answer']))
     render_document_sources(payload)
     for warning in result.get('warnings', []):
         st.warning(warning)
-    with st.expander('Detalhes e proveniência verificável'):
-        st.caption('Os valores exibidos foram calculados a partir dos registros oficiais e dos filtros apresentados nesta consulta.')
+    render_analytic_source(payload)

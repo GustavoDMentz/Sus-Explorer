@@ -1,48 +1,53 @@
-"""Classification policy for curated documentary sources."""
+"""Route documentary questions to their knowledge domain."""
 from __future__ import annotations
 
-import hashlib
 import json
-from pathlib import Path
+import re
 
-PRODUCT_DOCUMENTS = {
-    "README.md": {"domain": "product", "display_title": "PET Explorer: arquitetura e operação", "organization": "PET Explorer"},
-}
-OFFICIAL_DOCUMENTS = {
-    "constituicao-saude.md": {"domain": "public_health", "display_title": "Constituição Federal de 1988 — arts. 196 a 200", "organization": "Presidência da República", "reference_url": "https://www.planalto.gov.br/ccivil_03/constituicao/constituicao.htm", "document_type": "Constituição", "original_file": "constituicao-1988.html"},
-    "lei-8080-1990.md": {"domain": "public_health", "display_title": "Lei nº 8.080, de 19 de setembro de 1990", "organization": "Presidência da República", "reference_url": "https://www.planalto.gov.br/ccivil_03/leis/l8080.htm", "document_type": "Lei", "original_file": "lei-8080-1990.html"},
-    "lei-8142-1990.md": {"domain": "public_health", "display_title": "Lei nº 8.142, de 28 de dezembro de 1990", "organization": "Presidência da República", "reference_url": "https://www.planalto.gov.br/ccivil_03/leis/l8142.htm", "document_type": "Lei", "original_file": "lei-8142-1990.html"},
-}
+from .rag import is_document_only, needs_document_context
 
 
-def _original_verification(path: Path, profile: dict) -> dict:
-    """Return an auditable status; absence of a verified local original is ineligible."""
-    if profile.get("domain") != "public_health":
-        return {}
-    root = path.resolve().parent / "originals"
+_AGGREGATE_REQUEST = re.compile(
+    r"\b(?:quantas?|quantos?|total|número de|numero de|maior número|maior numero|"
+    r"menor número|menor numero|variação|variacao|evolução|evolucao)\b",
+    re.IGNORECASE,
+)
+
+
+def classify_intent(question: str, client) -> tuple[str, str]:
+    """Use clear intent grammar first, then the local model for ambiguous wording."""
+    if is_document_only(question):
+        return "document", "document_grammar"
+    if _AGGREGATE_REQUEST.search(question):
+        return ("hybrid" if needs_document_context(question, "count") else "analytic"), "aggregate_grammar"
+    if client is None:
+        return "analytic", "planner_without_classifier"
+    schema = {"type": "object", "properties": {"intent": {
+        "type": "string", "enum": ["document", "analytic", "hybrid"]}},
+        "required": ["intent"], "additionalProperties": False}
+    raw = client.chat([
+        {"role": "system", "content": (
+            "Classifique a intenção integral da pergunta sobre SUS. document: pede fatos históricos, "
+            "conceitos, instituições ou normas, sem contagem de registros. analytic: pede cálculo "
+            "sobre registros de vacinação. hybrid: precisa de ambos. Uma data histórica de criação "
+            "é documental. Retorne apenas JSON.")},
+        {"role": "user", "content": question}],
+        format=schema, temperature=0, max_tokens=64)
     try:
-        manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
-        entry = next(item for item in manifest if item.get("file") == profile["original_file"])
-        original = root / entry["file"]
-        digest = hashlib.sha256(original.read_bytes()).hexdigest()
-        if digest == entry.get("sha256") and entry.get("url") == profile["reference_url"]:
-            return {"verification_status": "verified_original", "original_sha256": digest,
-                    "original_retrieved_at_utc": entry.get("retrieved_at_utc")}
-    except (OSError, ValueError, KeyError, StopIteration, TypeError):
-        pass
-    return {"verification_status": "pending_original"}
-
-
-def profile_for(path: Path, metadata: dict | None = None) -> dict:
-    """Unclassified files never become public-health evidence by default."""
-    profile = dict(OFFICIAL_DOCUMENTS.get(path.name, PRODUCT_DOCUMENTS.get(path.name, {"domain": "unclassified"})))
-    profile.update(_original_verification(path, profile))
-    profile.update(metadata or {})
-    return profile
+        intent = json.loads(raw)["intent"]
+    except (ValueError, TypeError, KeyError) as exc:
+        raise ValueError("Classificação de intenção inválida") from exc
+    if intent not in {"document", "analytic", "hybrid"}:
+        raise ValueError("Classificação de intenção inválida")
+    return intent, "semantic_classifier"
 
 
 def documentary_domain(question: str) -> str:
     text = question.casefold()
-    if any(term in text for term in ("lei ", "leis ", "legisla", "constitui", "sistema único de saúde", "sistema unico de saude", "o que é o sus", "o que e o sus", "sus funciona")):
+    if "explorer" in text or "aplicação" in text or "aplicacao" in text:
+        return "product"
+    if any(term in text for term in ("sus", "pni", "programa nacional de imuniza", "lei ", "leis ",
+                                      "legisla", "constitui", "vigilância epidemiológica",
+                                      "vigilancia epidemiologica", "universalidade", "equidade")):
         return "public_health"
-    return "product"
+    return "public_health"

@@ -86,7 +86,7 @@ def test_migrations_run_as_the_migrator_profile_and_leave_every_table_to_its_gro
     with login_connection("migrator") as admin:
         applied = migrate(admin, schema=schema)
         assert migrate(admin, schema=schema) == []
-    assert applied[-1] == "012_duckdb_query_history.sql" and len(applied) == 12
+    assert applied[-1] == "017_remove_raw_html.sql" and len(applied) == 17
     owners = {row["tablename"]: row["tableowner"] for row in superuser.execute(
         "SELECT tablename, tableowner FROM pg_tables WHERE schemaname = %s", (schema,)).fetchall()}
     owners.pop("schema_migrations", None)             # bookkeeping table, created by the runner
@@ -143,7 +143,7 @@ def test_migrator_login_is_scoped_to_migration_jobs_and_owns_schema_objects(prof
     _, login_connection, _, _ = profiles
     with login_connection("migrator") as admin:
         admin.execute("""INSERT INTO knowledge_documents (title, source, source_type, original_reference,
-            content_hash, embedding_model) VALUES ('t', 's', 'markdown', 'r', %s, 'm')""", ("a" * 64,))
+            content_hash, content, embedding_model) VALUES ('t', 's', 'markdown', 'r', %s, 'texto', 'm')""", ("a" * 64,))
         admin.commit()
         assert admin.execute("SELECT count(*) AS n FROM knowledge_documents").fetchone()["n"] == 1
         assert admin.execute("SELECT rolsuper FROM pg_roles WHERE rolname=current_user").fetchone()["rolsuper"]

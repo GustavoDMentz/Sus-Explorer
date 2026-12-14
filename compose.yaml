@@ -132,12 +132,6 @@ services:
       - python
       - -m
       - sus_explorer.data.persistence.index_knowledge
-      - --reconcile-layout
-      - .
-      - README.md
-      - data/knowledge/legislation/constituicao-saude.md
-      - data/knowledge/legislation/lei-8080-1990.md
-      - data/knowledge/legislation/lei-8142-1990.md
 
   ingest-csv:
     build:
@@ -218,7 +212,6 @@ services:
       RAG_CHUNK_SIZE: ${RAG_CHUNK_SIZE:-700}
       RAG_CHUNK_OVERLAP: ${RAG_CHUNK_OVERLAP:-100}
       RAG_CONTEXT_CHARS: ${RAG_CONTEXT_CHARS:-3500}
-      RAG_LEXICAL_PUBLIC_HEALTH: ${RAG_LEXICAL_PUBLIC_HEALTH:-1}
     ports:
       - "127.0.0.1:8501:8501"
     volumes:

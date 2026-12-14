@@ -52,7 +52,7 @@ def test_focused_and_full_percentage_views_preserve_exact_result():
     assert 4900 in focused.data['Valor'].tolist()
     assert 4900 not in focused.data['Valor visual'].tolist()
     assert focused.data['Interrompida'].tolist() == [False,True,False,False]
-    assert focused.data['Anotação'].tolist()[1] == '4900.00%'
+    assert focused.data['Anotação'].tolist()[1] == '4.900,00%'
     assert 4900 in full.data['Valor'].tolist()
     assert 100 in focused.data['Valor'].tolist()  # boundary not excluded
     assert -75 in focused.data['Valor'].tolist()
@@ -113,7 +113,7 @@ def test_ui_hierarchy_full_scale_toggle_and_no_new_query(monkeypatch):
     at.run()
     assert not at.exception
     titles = [item.value for item in at.subheader]
-    assert titles.index('Resumo') < titles.index('Volume mensal · DIRECT — Observado') < titles.index('Dinâmica mensal · DERIVED — Calculado') < titles.index('Interpretação · DERIVED — Calculado')
+    assert titles.index('Análise mensal') < titles.index('Volume mensal') < titles.index('Dinâmica mensal') < titles.index('Interpretação')
     assert any('base de comparação pequena' in item.value for item in at.warning)
     assert any('campanha' in item.value and 'não permitem atribuir' in item.value for item in at.caption)
     assert at.checkbox[0].value is False

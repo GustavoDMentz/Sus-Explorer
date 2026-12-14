@@ -32,7 +32,8 @@ def test_one_pass_publish_reuse_and_failed_replacement(tmp_path, monkeypatch, wo
     source = tmp_path / "official.csv"
     header = "co_documento;co_vacina;dt_vacina;co_municipio_estabelecimento;sg_uf_estabelecimento\n"
     source.write_text(header + "a;9;2026-05-01;1200401;AC\n"
-                      + "b;9;2026-05-02;2704302;AL\n", encoding="latin-1")
+                      + "b;9;2026-05-02;2704302;AL\n"
+                      + "c;9;2026-05-02;2704302;\n", encoding="latin-1")
     digest = hashlib.sha256(source.read_bytes()).hexdigest()
     with connect() as db:
         try:
@@ -43,6 +44,9 @@ def test_one_pass_publish_reuse_and_failed_replacement(tmp_path, monkeypatch, wo
                                         resource_id="official-test", connection=db,
                                         source_sha256=digest)
             assert {uf: row["records_received"] for uf, row in first.items()} == {"AC": 1, "AL": 1}
+            for row in first.values():
+                assert row["metadata"]["source_csv_rows"] == 3
+                assert row["metadata"]["source_rejection_reasons"] == {"missing_uf": 1}
             for row in first.values():
                 path = published_path(row["metadata"])
                 assert path is not None

@@ -1,5 +1,4 @@
 """Document indexing invariants without replacing the production path."""
-from pathlib import Path
 import json
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -36,16 +35,6 @@ def test_simple_count_does_not_require_vector_lookup():
     assert not is_document_only("Segundo a documentação, quantas doses houve no RS em 2026?")
 
 
-def test_index_rejects_path_outside_trusted_root(tmp_path):
-    root = tmp_path / "public"
-    root.mkdir()
-    outside = tmp_path / "private.md"
-    outside.write_text("private")
-    store = KnowledgeStore(Mock())
-    with pytest.raises(ValueError, match="fora"):
-        store.index(outside, root=root)
-
-
 def test_vector_literal_is_numeric_only_after_client_validation():
     assert vector_literal([0.25, -0.5]) == "[0.25,-0.5]"
 
@@ -66,8 +55,10 @@ def test_context_is_bounded_synthesized_and_cited_from_verified_hits(monkeypatch
     ]
     selected = select_context_hits(hits)
     assert len(selected) == 1
-    answer = answer_with_context(client, "Pergunta", {"doses": 3}, selected)
-    assert "guia.md#chunk-0" in answer
+    diagnostics = {}
+    answer = answer_with_context(client, "Pergunta", {"doses": 3}, selected, diagnostics)
+    assert "guia.md#chunk-0" not in answer
+    assert diagnostics["used_citation_ids"] == ["guia.md#chunk-0"]
     assert "A competência ausente indica falta de informação disponível" in answer
     assert "> Fato documentado." not in answer
     client.chat.assert_called_once()
@@ -103,10 +94,8 @@ def test_generated_citation_must_be_one_of_the_retrieved_hits():
 
 
 def test_public_health_question_does_not_match_product_document_domain():
-    from sus_explorer.document_catalog import documentary_domain, profile_for
-    from pathlib import Path
+    from sus_explorer.document_catalog import documentary_domain
     assert documentary_domain("O que é o SUS e quais leis o regulamentam?") == "public_health"
-    assert profile_for(Path("README.md"))["domain"] == "product"
 
 
 def test_synthesis_rejects_numeric_or_technical_literals_absent_from_evidence():
@@ -159,19 +148,20 @@ def test_document_only_question_bypasses_analytical_planner():
 
 
 @pytest.mark.parametrize("question", [
-    "Quais são as fontes de dados utilizadas pelo SUS Explorer?",
-    "Segundo a documentação do SUS Explorer, quais são as fontes oficiais dos dados utilizados pelo sistema?",
+    "Segundo a Lei 8.142, o que faz a Conferência de Saúde?",
+    "Segundo a Lei 8.142, qual é a função do Conselho de Saúde?",
 ])
-def test_reported_document_questions_bypass_analytical_planner(question):
+def test_legal_document_questions_bypass_analytical_planner(question):
     from sus_explorer.service import SUSExplorer
 
-    hit = {"document_id": 2, "chunk_index": 0, "title": "README",
-           "original_reference": "README.md", "score": 0.62,
-           "content": "As fontes de dados utilizadas pelo SUS Explorer são os CSVs oficiais do OpenDATASUS para o SI-PNI."}
+    reference = "data/knowledge/legislation/lei-8142-1990.md"
+    hit = {"document_id": 2, "chunk_index": 0, "title": "Lei 8.142",
+           "original_reference": reference, "score": 0.62,
+           "content": "A Conferência de Saúde avalia a situação de saúde. O Conselho de Saúde formula estratégias."}
     client = Mock()
     client.chat.return_value = json.dumps({
-        "answer": "Os dados vêm dos CSVs oficiais do OpenDATASUS para o SI-PNI.",
-        "citations": ["README.md#chunk-0"],
+        "answer": "A Conferência de Saúde avalia a situação de saúde.",
+        "citations": [reference + "#chunk-0"],
     })
     explorer = SUSExplorer.__new__(SUSExplorer)
     explorer.llm = SimpleNamespace(client=client, plan=Mock())
@@ -182,7 +172,9 @@ def test_reported_document_questions_bypass_analytical_planner(question):
     response = explorer.ask(question)
 
     assert response["plan"] == {"operation": "document"}
-    assert response["sources"][0]["citationId"] == "README.md#chunk-0"
+    assert response["sources"][0]["title"] == "Lei 8.142"
+    assert "citationId" not in response["sources"][0]
+    assert response["rag_diagnostics"]["used_citation_ids"] == [reference + "#chunk-0"]
     assert response["rag_diagnostics"]["intent"] == "document"
     assert response["rag_diagnostics"]["fallback_reason"] is None
     explorer.llm.plan.assert_not_called()

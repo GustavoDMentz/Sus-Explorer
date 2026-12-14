@@ -68,6 +68,12 @@ _COUNT = re.compile(
     rf" (?:em )?(?:(?P<month>{MONTH}) de |(?P<month_num>0?[1-9]|1[0-2])[/.-])?(?P<year>{YEAR})\??",
     re.IGNORECASE,
 )
+_NATIONAL_MONTH_COUNT = re.compile(
+    rf"(?:quantas? (?:doses|vacinas|registros)(?: de vacinas)? foram aplicad[ao]s|"
+    rf"qual o total de (?:doses|registros))"
+    rf" (?:em |no )?(?P<month>{MONTH})(?: de (?P<year>{YEAR}))?\??",
+    re.IGNORECASE,
+)
 _ANNUAL_COUNT = re.compile(
     rf"(?:quantas doses(?: de vacinas)? foram aplicadas|"
     rf"qual o total de doses|total de doses)"
@@ -100,6 +106,14 @@ def deterministic_plan(question: str) -> QueryPlan | None:
         if match["month"] or match["month_num"]:
             payload["month"] = (MONTHS[match["month"]] if match["month"] else int(match["month_num"]))
     else:
+        match = _NATIONAL_MONTH_COUNT.fullmatch(q)
+        if match:
+            payload = {"operation": "count", "month": MONTHS[match["month"]],
+                       "year": int(match["year"]) if match["year"] else None}
+            if not match["year"]:
+                payload.update(status="needs_clarification", missing=["year"],
+                               clarification_question="De qual ano?")
+            return QueryPlan.model_validate(payload)
         match = _ANNUAL_COUNT.fullmatch(q)
         if match:
             uf = _explicit_uf(match["location"])

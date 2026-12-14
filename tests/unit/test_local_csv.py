@@ -6,7 +6,6 @@ import pytest
 
 from sus_explorer.data.parquet_store import PartitionWriter, normalized
 from sus_explorer.data.persistence.local_csv import import_local_csv
-from sus_explorer.document_catalog import profile_for
 
 
 def sample(tmp_path):
@@ -63,12 +62,3 @@ def test_small_csv_converts_to_parquet_and_rejects_duplicate(tmp_path, monkeypat
             duplicate.publish()
     finally:
         duplicate.abort()
-
-
-def test_relocated_legislation_keeps_provenance():
-    path = Path("data/knowledge/legislation/lei-8080-1990.md")
-    profile = profile_for(path)
-    assert path.is_file()
-    assert "planalto.gov.br" in path.read_text(encoding="utf-8")
-    assert profile["domain"] == "public_health"
-    assert profile["reference_url"] == "https://www.planalto.gov.br/ccivil_03/leis/l8080.htm"

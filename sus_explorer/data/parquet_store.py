@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import shutil
 import uuid
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import duckdb
 import pyarrow as pa
@@ -36,7 +36,13 @@ def published_path(metadata: dict) -> Path | None:
         return None
     expected = (root(create=False) / parts[0] / parts[1] / parts[2]).resolve()
     value = metadata.get("parquet_path")
-    candidate = Path(value).resolve() if isinstance(value, str) else expected / "data.parquet"
+    if isinstance(value, str) and PureWindowsPath(value).drive:
+        # Ingestion may have run on Windows while the reader runs in Compose.
+        # The publication identity is the partition plus the committed basename.
+        candidate = expected / PureWindowsPath(value).name
+    else:
+        candidate = Path(value).resolve() if isinstance(value, str) else expected / "data.parquet"
+    candidate = candidate.resolve()
     if candidate.parent != expected or candidate.suffix != ".parquet":
         return None
     if not candidate.is_file():
@@ -75,6 +81,7 @@ class PartitionWriter:
         self.writer = pq.ParquetWriter(self.raw, SCHEMA, compression="zstd")
         self.final = root(create=False) / f"ano={year:04d}" / f"mes={month:02d}" / f"uf={uf}" / f"{uuid.uuid4()}.parquet"
         self.source_rows = 0
+        self.duplicates_found = 0
 
     def write(self, rows: list[dict]) -> None:
         if rows:
@@ -100,8 +107,9 @@ class PartitionWriter:
             rows = connection.execute("SELECT count(*) FROM read_parquet(?)", [str(temporary)]).fetchone()[0]
         finally:
             connection.close()
-        if rows != self.source_rows:
-            raise ValueError(f"co_documento duplicado no arquivo: {self.source_rows - rows} linha(s) repetida(s)")
+        self.duplicates_found = self.source_rows - rows
+        if self.duplicates_found:
+            raise ValueError(f"co_documento duplicado no arquivo: {self.duplicates_found} linha(s) repetida(s)")
         self.final.parent.mkdir(parents=True, exist_ok=True)
         os.replace(temporary, self.final)
         size = self.final.stat().st_size

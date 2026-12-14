@@ -1,8 +1,11 @@
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 from sus_explorer.availability import (inspect_availability, official_status,
                                        official_catalogue, _catalogue_cache)
+from sus_explorer.data.parquet_store import SCHEMA
 
 
 def database(records):
@@ -11,6 +14,18 @@ def database(records):
     db.__exit__.return_value = False
     db.execute.return_value.fetchall.return_value = records
     return db
+
+
+def published_record(tmp_path, partition, rows):
+    path = tmp_path.joinpath(*partition.split("/"), "published.parquet")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(pa.Table.from_pydict({name: [None] * rows for name in SCHEMA.names},
+                                        schema=SCHEMA), path)
+    return {"status": "SUCCESS", "records_received": rows, "records_inserted": rows,
+            "finished_at": datetime.now(timezone.utc),
+            "metadata": {"partition": partition, "storage": "parquet",
+                         "source_rows": rows, "parquet_rows": rows,
+                         "parquet_path": str(path), "parquet_bytes": path.stat().st_size}}
 
 
 def test_separates_local_absence_from_located_official_resource():
@@ -26,14 +41,12 @@ def test_separates_local_absence_from_located_official_resource():
     assert may["Registros locais"] is None
 
 
-def test_marks_running_and_reconciled_local_states_without_remote_call(monkeypatch):
-    monkeypatch.setattr("sus_explorer.availability.published_path", lambda metadata: "published.parquet")
+def test_marks_running_and_reconciled_local_states_without_remote_call(tmp_path, monkeypatch):
+    monkeypatch.setenv("PARQUET_DATA_DIR", str(tmp_path))
     records = [
         {"status": "RUNNING", "records_received": 4, "updated_at": datetime.now(timezone.utc),
          "finished_at": None, "metadata": {"partition": "ano=2026/mes=05/uf=RS", "storage": "parquet"}},
-        {"status": "SUCCESS", "records_received": 9, "records_inserted": 9, "updated_at": None,
-         "finished_at": datetime.now(timezone.utc),
-         "metadata": {"partition": "ano=2026/mes=06/uf=RS", "storage": "parquet", "source_rows": 9, "parquet_rows": 9}},
+        published_record(tmp_path, "ano=2026/mes=06/uf=RS", 9),
     ]
     result = inspect_availability(uf="RS", year=2026, connect_db=lambda: database(records))
     assert result["remote_checked"] is False
@@ -45,15 +58,13 @@ def test_remote_failure_is_not_local_zero():
     assert official_status(None, catalogue_ok=False)[0] == "Fonte temporariamente indisponível"
 
 
-def test_failed_retry_does_not_hide_published_partition(monkeypatch):
-    monkeypatch.setattr("sus_explorer.availability.published_path", lambda metadata: "published.parquet")
+def test_failed_retry_does_not_hide_published_partition(tmp_path, monkeypatch):
+    monkeypatch.setenv("PARQUET_DATA_DIR", str(tmp_path))
     partition = "ano=2026/mes=05/uf=RS"
     records = [
         {"id": 2, "status": "FAILED", "records_received": 0,
          "metadata": {"partition": partition, "storage": "parquet"}},
-        {"id": 1, "status": "SUCCESS", "records_received": 9, "records_inserted": 9,
-         "metadata": {"partition": partition, "storage": "parquet", "source_rows": 9,
-                      "parquet_rows": 9}},
+        {"id": 1, **published_record(tmp_path, partition, 9)},
     ]
     result = inspect_availability(uf="RS", year=2026, connect_db=lambda: database(records))
     assert result["rows"][4]["Disponibilidade local"] == "Dados disponíveis e reconciliados"
