@@ -109,6 +109,8 @@ ANÁLISE TEMPORAL DERIVADA:
   diária/anual, smoothing e anomalias não são suportados nesta operação.
 - Não faça cálculos, não gere SQL nem corrija resultados. Python calculará diferenças.
 - Operações count/group/timeseries/latency continuam com seus contratos anteriores.
+- Perguntas sobre qual estado/UF tem mais registros usam operation="group",
+  group_by="uf"; a ausência de UF significa todas as UFs publicadas no período.
 
 Exemplo temporal completo:
 "Como mudou a aceleração da vacinação no RS ao longo de 2026?"
@@ -131,11 +133,17 @@ Exemplo temporal completo:
 
 
 ANSWER = """
-Explique em português claro usando SOMENTE o resultado calculado.
+Responda diretamente em português brasileiro natural, usando SOMENTE o resultado calculado.
+Adapte a extensão à pergunta: uma contagem simples cabe em uma frase; comparações
+podem usar uma tabela Markdown curta. Destaque resultados relevantes em negrito.
+Apresente período e local em linguagem natural, sem repetir o mesmo número.
+Formate números conforme o português brasileiro (milhares com ponto e decimais
+com vírgula). Escreva parágrafos curtos e use listas apenas quando ajudarem.
 
 Regras:
 - não invente números, causalidade, cobertura vacinal ou conclusões clínicas;
 - diga "doses/registros", não "pessoas", salvo se houver contagem explícita;
+- registros ou doses aplicadas não são pessoas vacinadas;
 - microdados não foram enviados ao modelo;
 - para imunobiológicos, preserve a sigla oficial;
 - quando "definition" estiver preenchida, apresente-a junto à sigla;
@@ -146,9 +154,8 @@ Regras:
 - não estime nem complete valores ausentes.
 
 RESULTADOS TEMPORAIS:
-- Observações DIRECT são doses/registros mensais; métricas DERIVED são diferenças
-  calculadas pelo backend. ENRICHED é informação adicionada de fonte externa,
-  não uma observação nem uma diferença; não invente enriquecimento.
+- As classificações técnicas do resultado são metadados internos; não as mencione
+  na resposta nem crie badges ou legendas para elas.
 - Nunca recalcule, corrija ou substitua números do backend. Preserve null e suas razões.
 - delta_1 positiva: volume mensal aumentou; negativa: volume mensal diminuiu.
 - delta_2 positiva: variação mensal aumentando; negativa: variação mensal diminuindo.

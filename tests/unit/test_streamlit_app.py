@@ -83,8 +83,8 @@ def test_existing_operations_render_without_backend_initialization(operation,dat
     at.run()
     assert not at.exception
     if operation == 'count':
-        assert [(item.label, item.value) for item in at.metric] == [
-            ('Doses/registros · DIRECT — Observado', '1179648')]
+        assert not at.metric
+        assert 'Resultado' in ' '.join(item.value for item in at.markdown)
     elif operation == 'latency':
         assert [item.value for item in at.metric] == ['2', '4', '5']
     elif operation == 'group':
@@ -92,7 +92,7 @@ def test_existing_operations_render_without_backend_initialization(operation,dat
         assert len(at.get('vega_lite_chart')) == 1
     else:
         assert len(at.dataframe) == 1
-        assert at.metric[0].value == '10'
+        assert not at.metric
 
 
 def test_clarification_renders_without_chart():
@@ -185,15 +185,15 @@ def test_document_answer_renders_verified_reference_and_no_chart():
         'needs_clarification': False,
         'plan': {'operation': 'document'},
         'result': None,
-        'answer': 'A fonte documentada é o OpenDataSUS.\n\nFontes documentais usadas na síntese: `README.md#chunk-0`.',
-        'sources': [{'documentId': 1, 'citationId': 'README.md#chunk-0',
-                     'title': 'Fontes', 'reference': 'README.md',
+        'answer': 'A Conferência avalia a situação de saúde.\n\nFontes documentais usadas na síntese: `data/knowledge/legislation/lei-8142-1990.md#chunk-0`.',
+        'sources': [{'documentId': 1, 'citationId': 'data/knowledge/legislation/lei-8142-1990.md#chunk-0',
+                     'title': 'Lei 8.142', 'reference': 'https://www.planalto.gov.br/ccivil_03/leis/l8142.htm',
                      'chunkIndex': 0, 'score': 0.91}],
     }
     at.run()
     assert not at.exception
     assert not at.get('vega_lite_chart')
-    assert any('OpenDataSUS' in item.value for item in at.markdown)
+    assert any('Conferência' in item.value for item in at.markdown)
     assert any('Fontes documentais consultadas' in item.label for item in at.expander)
 
 

@@ -42,7 +42,8 @@ def import_local_csv(*, catalog: Path, year: int, month: int, ufs: list[str],
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--catalog", type=Path, default=Path("data/manifests/opendatasus-pni-2026-11-25.json"))
+    parser.add_argument("--catalog", type=Path, required=True,
+                        help="Catálogo oficial que contém a competência solicitada")
     parser.add_argument("--year", type=int, required=True)
     parser.add_argument("--month", type=int, required=True)
     parser.add_argument("--ufs", nargs="+", required=True)

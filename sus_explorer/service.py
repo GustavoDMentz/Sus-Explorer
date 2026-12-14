@@ -8,15 +8,19 @@ import time
 from uuid import uuid4
 
 from .llm import OllamaAnalyst
-from .rag import (KnowledgeStore, answer_with_context, is_document_only,
+from .rag import (KnowledgeStore, INSUFFICIENT_CONTEXT, answer_with_context,
                   select_context_hits, needs_document_context)
-from .document_catalog import documentary_domain
+from .document_catalog import documentary_domain, classify_intent
 from .data_provider import DataProviderRouter
 from .query_history import record_query, safe_provenance, event, observe_result
 from .schemas import DAILY_QUERY_UNSUPPORTED
 from .scope import scope_message, unsupported_scope
 from .query_errors import classify_query_error
 from .deterministic_answer import render as deterministic_answer
+from .availability import published_partitions
+from .data.persistence.database import connect_reader
+from .schemas import QueryPlan
+from .conversation import refine_plan
 
 
 _DAILY_INTENT = re.compile(
@@ -56,8 +60,23 @@ def humanize_fields(fields: list[str]) -> list[str]:
 
 def _document_section(content: str) -> str | None:
     """Expose a human section label, never the internal chunk identifier."""
-    match = re.search(r"^#{1,6}\s+(.+)$", content, re.MULTILINE)
-    return match.group(1).strip() if match else None
+    match = re.search(r"(?mi)^\s*(Art\.\s*\d+[A-Za-zº°-]*)\b|^#{1,6}\s+(.+)$", content)
+    return next((part.strip() for part in match.groups() if part), None) if match else None
+
+
+def _presentable_sources(hits: list[dict], diagnostics: dict) -> list[dict]:
+    """Only validated, cited retrieval rows become user-facing references."""
+    used = set(diagnostics.get("used_citation_ids") or [])
+    sources = []
+    for hit in hits:
+        citation = f"{hit['original_reference']}#chunk-{hit['chunk_index']}"
+        if citation not in used:
+            continue
+        sources.append({"title": hit.get("display_title") or hit["title"],
+                        "reference": hit.get("reference_url"),
+                        "organization": hit.get("organization"),
+                        "section": _document_section(hit.get("content", ""))})
+    return sources
 
 
 class SUSExplorer:
@@ -96,9 +115,10 @@ class SUSExplorer:
                   error_type=type(exc).__name__)
             return {"status": "unavailable"}
 
-    def ask(self, question: str) -> dict:
+    def ask(self, question: str, *, context: dict | None = None) -> dict:
         request_started = time.perf_counter()
         profiling: dict[str, int | str | bool] = {"trace_id": str(uuid4())}
+        intent = None
 
         def elapsed(name: str, started: float) -> None:
             profiling[name] = int((time.perf_counter() - started) * 1000)
@@ -106,6 +126,7 @@ class SUSExplorer:
         def finish(payload: dict) -> dict:
             profiling["total_ms"] = int((time.perf_counter() - request_started) * 1000)
             payload["profiling"] = profiling
+            payload.setdefault("intent", intent)
             return payload
         # Validate before REGEX, Ollama or PostgreSQL access.
         if not isinstance(question, str):
@@ -120,8 +141,19 @@ class SUSExplorer:
             raise ValueError("Question must be a non-empty string")
         if len(question.encode("utf-8")) > 4096:
             raise ValueError("Question exceeds the 4096-byte limit")
+        followup_plan = refine_plan(question, context)
+        try:
+            intent, intent_source = ((context["intent"], "conversation_refinement") if followup_plan
+                                     else classify_intent(question, getattr(self.llm, "client", None)))
+            event("question_routed", trace_id=profiling["trace_id"], intent=intent,
+                  strategy=intent_source)
+        except Exception as exc:
+            failure = classify_query_error(exc, stage="classification")
+            return finish({"needs_clarification": False, "clarification_question": None,
+                           "missing": [], "missing_internal": [], "plan": {}, "result": None,
+                           "answer": None, "sources": [], "failure": failure.model_dump()})
         unsupported = unsupported_scope(question)
-        if unsupported and not is_document_only(question):
+        if unsupported and intent != "document":
             return finish({
                 "needs_clarification": True,
                 "clarification_question": scope_message(unsupported),
@@ -132,7 +164,7 @@ class SUSExplorer:
                 "result": None,
                 "answer": None,
             })
-        if is_document_only(question):
+        if intent == "document":
             try:
                 diagnostics = {"intent": "document", "routing": "document_router"}
                 domain = documentary_domain(question)
@@ -153,6 +185,9 @@ class SUSExplorer:
                 elapsed("retrieval_ms", retrieval_started)
                 context_hits = select_context_hits(hits, diagnostics)
                 diagnostics["context_chunk_count"] = len(context_hits)
+                event("rag_retrieved", trace_id=profiling["trace_id"], intent="document",
+                      retrieved_chunks=len(hits), included_chunks=len(context_hits),
+                      index_available=diagnostics.get("index_available"))
                 generation_started = time.perf_counter()
                 answer = answer_with_context(self.llm.client, question, {}, context_hits, diagnostics,
                                              synthesize=True)
@@ -175,14 +210,7 @@ class SUSExplorer:
                 "result": None,
                 "answer": answer,
                 "rag_diagnostics": diagnostics,
-                "sources": [{
-                    "documentId": hit["document_id"],
-                    "citationId": f"{hit['original_reference']}#chunk-{hit['chunk_index']}",
-                    "title": hit.get("display_title", hit["title"]), "reference": hit.get("reference_url"),
-                    "organization": hit.get("organization"),
-                    "section": _document_section(hit.get("content", "")),
-                    "chunkIndex": hit["chunk_index"], "score": hit["score"],
-                } for hit in context_hits],
+                "sources": _presentable_sources(context_hits, diagnostics),
                 "history_status": "disabled",
                 "version_history": {"status": "disabled"},
             })
@@ -198,7 +226,7 @@ class SUSExplorer:
             })
         planning_started = time.perf_counter()
         try:
-            plan = self.llm.plan(question)
+            plan = followup_plan or self.llm.plan(question)
         except Exception as exc:
             elapsed("planning_ms", planning_started)
             failure = classify_query_error(exc, stage="planning")
@@ -206,7 +234,18 @@ class SUSExplorer:
                            "missing": [], "missing_internal": [], "plan": {}, "result": None,
                            "answer": None, "sources": [], "failure": failure.model_dump()})
         elapsed("planning_ms", planning_started)
-        planner_source = getattr(self.llm, "last_planner_source", None)
+        planner_source = "conversation_refinement" if followup_plan else getattr(self.llm, "last_planner_source", None)
+        try:
+            plan, assumed_period = self._single_available_period(question, plan)
+            plan = self._optional_geography(plan)
+        except Exception as exc:
+            failure = classify_query_error(exc, stage="availability")
+            return finish({"needs_clarification": False, "clarification_question": None,
+                           "missing": [], "missing_internal": [], "plan": plan.model_dump(),
+                           "planner_source": planner_source, "result": None, "answer": None,
+                           "sources": [], "failure": failure.model_dump()})
+        if assumed_period:
+            profiling["assumed_period"] = f"{assumed_period[0]}-{assumed_period[1]:02d}"
 
         if plan.status == "needs_clarification":
             return finish({
@@ -260,22 +299,23 @@ class SUSExplorer:
             version_history = self._observe_result(plan, result)
             rag_started = time.perf_counter()
             knowledge = getattr(self, "knowledge", None)
-            document_context_requested = needs_document_context(question, plan.operation)
+            document_context_requested = intent == "hybrid"
             diagnostics = {"intent": "hybrid" if document_context_requested else "analytic",
                            "routing": "analytical_planner", "planner_source": planner_source}
+            document_question = (context.get("question") or question) if followup_plan and context else question
             if knowledge is not None and document_context_requested:
                 search = getattr(knowledge, "search_with_diagnostics", None)
                 if search:
                     try:
-                        hits, retrieval_diagnostics = search(question, metadata={"domain": "product"})
+                        hits, retrieval_diagnostics = search(document_question, metadata={"domain": documentary_domain(document_question)})
                     except TypeError:
-                        hits, retrieval_diagnostics = search(question)
+                        hits, retrieval_diagnostics = search(document_question)
                     diagnostics.update(retrieval_diagnostics)
                 else:
                     try:
-                        hits = knowledge.search(question, metadata={"domain": "product"})
+                        hits = knowledge.search(document_question, metadata={"domain": documentary_domain(document_question)})
                     except TypeError:
-                        hits = knowledge.search(question)
+                        hits = knowledge.search(document_question)
                     diagnostics.update(candidate_count=len(hits), accepted_count=len(hits))
             else:
                 hits = []
@@ -288,7 +328,7 @@ class SUSExplorer:
                 payload = temporal_answer_payload(plan, result) if plan.operation == "temporal" else result.model_dump()
                 generation_started = time.perf_counter()
                 try:
-                    answer = answer_with_context(self.llm.client, question, payload, context_hits, diagnostics)
+                    answer = answer_with_context(self.llm.client, document_question, payload, context_hits, diagnostics)
                 except Exception as exc:
                     answer = deterministic_answer(plan, result)
                     diagnostics["generation_fallback"] = classify_query_error(exc, stage="generation").code
@@ -296,7 +336,7 @@ class SUSExplorer:
             else:
                 generation_started = time.perf_counter()
                 # A simple deterministic plan does not need a second model call.
-                if planner_source == "regex":
+                if planner_source in {"regex", "conversation_refinement"}:
                     answer = deterministic_answer(plan, result)
                     profiling["generation_mode"] = "deterministic"
                 else:
@@ -342,19 +382,52 @@ class SUSExplorer:
             "result": result.model_dump(),
             "answer": answer,
             **({"rag_diagnostics": diagnostics} if document_context_requested else {}),
-            "sources": [{"documentId": h["document_id"], "citationId": f"{h['original_reference']}#chunk-{h['chunk_index']}", "title": h.get("display_title", h["title"]),
-                         "reference": h.get("reference_url"), "organization": h.get("organization"), "chunkIndex": h["chunk_index"],
-                         "score": h["score"]} for h in context_hits],
+            "sources": _presentable_sources(context_hits, diagnostics) if document_context_requested else [],
             "query_id": str(query_id),
             "history_status": history_status,
             "version_history": version_history,
         })
 
     @staticmethod
+    def _optional_geography(plan: QueryPlan) -> QueryPlan:
+        if (plan.operation not in {"count", "group", "timeseries", "latency"}
+                or plan.uf or plan.municipality_name or plan.municipality_code
+                or "uf" not in plan.missing):
+            return plan
+        payload = plan.model_dump()
+        payload["missing"] = [field for field in plan.missing if field != "uf"]
+        if not payload["missing"] and plan.status == "needs_clarification":
+            payload.update(status="ready", clarification_question=None)
+        return QueryPlan.model_validate(payload)
+
+    @staticmethod
+    def _single_available_period(question: str, plan) -> tuple[QueryPlan, tuple[int, int] | None]:
+        """Use the sole published month only when the question leaves its year open."""
+        if (plan.operation not in {"count", "group"} or plan.year is not None
+                or re.search(r"\b(?:19|20)\d{2}\b", question)
+                or plan.municipality_name and not plan.uf):
+            return plan, None
+        publications = published_partitions(connect_db=connect_reader)
+        periods = {(item["year"], item["month"]) for item in publications.values()}
+        if len(periods) != 1:
+            return plan, None
+        year, month = next(iter(periods))
+        if plan.month is not None and plan.month != month:
+            return plan, None
+        payload = plan.model_dump()
+        payload.update(year=year, month=month)
+        payload["missing"] = [name for name in payload["missing"]
+                              if name not in {"year", "month", "period"}
+                              and not (name == "uf" and not plan.municipality_name)]
+        if plan.status == "needs_clarification" and not payload["missing"]:
+            payload.update(status="ready", clarification_question=None)
+        return QueryPlan.model_validate(payload), (year, month)
+
+    @staticmethod
     def _missing_fields(plan) -> list[str]:
         missing = []
 
-        if not plan.uf:
+        if not plan.uf and (plan.municipality_name or plan.municipality_code or plan.operation == "temporal"):
             missing.append("uf")
 
         if plan.operation in {

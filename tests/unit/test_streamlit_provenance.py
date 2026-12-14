@@ -84,11 +84,11 @@ def test_chart_colors_preserve_numbers_gaps_and_sign():
     assert derived.data['Valor'].tolist() == [10,-15]
     assert derived.data['Trecho'].nunique() == 2
     assert derived.data['Direção'].tolist() == ['Aumento','Redução']
-    assert all('DERIVED — Calculado' == value for value in derived.data['Origem'])
+    assert 'Origem' not in derived.data.columns
     assert result == original
 
 
-def test_app_legend_is_reusable_and_does_not_claim_external_context(monkeypatch):
+def test_app_does_not_show_classification_legend(monkeypatch):
     import sus_explorer.service
     service = Mock()
     monkeypatch.setattr(sus_explorer.service,'SUSExplorer',lambda:service)
@@ -98,34 +98,31 @@ def test_app_legend_is_reusable_and_does_not_claim_external_context(monkeypatch)
     at.session_state['query_result']=payload
     at.run()
     assert not at.exception
-    legends=[m.value for m in at.markdown if 'Legenda de proveniência' in m.value]
-    assert len(legends)==1
-    assert all(provenance_label(kind) in legends[0] for kind in PROVENANCE_STYLES)
-    # ENRICHED appears only in legend, not as an actual result badge.
-    assert not [m for m in at.markdown if 'ENRICHED — Contextualizado' in m.value and 'Legenda de proveniência' not in m.value]
+    visible=' '.join(m.value for m in at.markdown)
+    assert 'Legenda de proveniência' not in visible
+    assert 'ENRICHED — Contextualizado' not in visible
     at.run()
     assert not at.exception
     service.ask.assert_not_called()
     assert at.session_state['query_result']==original
 
 
-def test_group_definition_badge_requires_external_source():
-    for source,expected in [(None,False),('SES-GO / BRImunobiologico',True)]:
+def test_group_definition_does_not_show_internal_badge():
+    for source in (None, 'SES-GO / BRImunobiologico'):
         payload={'result':{'operation':'group','data':{'rows':[{'count':10,'value':'INF3',
             'definition':'Descrição','definition_source':source}]},'provenance':{}},'answer':'Resultado'}
         at=AppTest.from_file(APP)
         at.session_state['query_result']=payload
         at.run()
         assert not at.exception
-        badges=[m for m in at.markdown if 'ENRICHED — Contextualizado' in m.value and 'Legenda de proveniência' not in m.value]
-        assert bool(badges)==expected
+        assert not [m for m in at.markdown if 'ENRICHED — Contextualizado' in m.value]
 
 
 def test_brand_hex_literals_live_only_in_presentation_configuration():
     root=Path(__file__).resolve().parents[2]
     files=[root/'sus_explorer'/'streamlit_views.py',root/'app.py']
     for path in files:
-        assert not re.search(r'#(?:16A34A|9333EA|2563EB)',path.read_text(),re.I)
+        assert not re.search(r'#(?:16A34A|9333EA|2563EB)',path.read_text(encoding='utf-8'),re.I)
 
 
 def test_dark_theme_uses_native_foreground_and_scoped_accents(monkeypatch):
@@ -137,8 +134,5 @@ def test_dark_theme_uses_native_foreground_and_scoped_accents(monkeypatch):
         'data':{'median_days':2,'p90_days':4,'p95_days':5},'provenance':{}},'answer':'Resumo'}
     at.run()
     assert not at.exception
-    assert all('DERIVED — Calculado' in metric.label for metric in at.metric)
-    css = '\n'.join(m.value for m in at.markdown if '<style>' in m.value)
-    assert 'st-key-sus_prov_DERIVED_' in css
-    assert PROVENANCE_STYLES['DERIVED']['color'] in css
-    assert 'color:' not in css.replace('border-left:', '')  # native theme text remains intact
+    assert [metric.label for metric in at.metric] == ['Mediana', 'P90', 'P95']
+    assert not any('DERIVED — Calculado' in metric.label for metric in at.metric)

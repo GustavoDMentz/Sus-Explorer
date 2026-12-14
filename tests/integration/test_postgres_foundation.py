@@ -50,8 +50,8 @@ def test_rag_vector_index_and_foreign_key(database):
     vector = "[1," + ",".join(["0"] * 1023) + "]"
     with db.transaction():
         doc = db.execute("""INSERT INTO knowledge_documents
-            (title,source,source_type,original_reference,content_hash,embedding_model)
-            VALUES ('Guia','project_docs','markdown','README.md',%s,'model-a') RETURNING id""",
+            (title,source,source_type,original_reference,content_hash,content,embedding_model)
+            VALUES ('Guia','project_docs','markdown','guia-sintetico',%s,'trecho','model-a') RETURNING id""",
             ("a" * 64,)).fetchone()["id"]
         db.execute("""INSERT INTO knowledge_chunks
             (document_id,chunk_index,content,embedding,token_count,embedding_model)

@@ -19,7 +19,7 @@ Python 3.12, Streamlit, DuckDB, PyArrow/Parquet, PostgreSQL 17 com pgvector e Ol
 | Caminho | Responsabilidade |
 | --- | --- |
 | `app.py`, `sus_explorer/` | Interface, planejamento, ingestão, consulta, segurança e RAG |
-| `data/knowledge/legislation/` | Textos legislativos versionados e, quando obtidos, originais verificáveis |
+| PostgreSQL `knowledge_documents` | Textos jurídicos canônicos, hashes, URLs e metadados de proveniência |
 | `data/manifests/` | Catálogos JSON versionados das fontes oficiais |
 | `data/raw/` | CSVs fornecidos localmente; ignorados pelo Git |
 | `data/parquet/` | Partições analíticas publicadas; ignoradas pelo Git |
@@ -36,7 +36,7 @@ docker compose up -d --build
 docker compose ps
 ```
 
-Abra <http://localhost:8501>. O Compose inicializa PostgreSQL e Ollama, aplica as migrations, prepara os modelos, indexa o README e os textos legais e inicia a aplicação. Nenhum CSV é importado no boot. `postgres_data_v2` e `ollama_data` são volumes persistentes; evite `docker compose down -v`. Para diagnóstico, use `docker compose logs migrate index-docs app` e `python -m sus_explorer.diagnose` no ambiente configurado.
+Abra <http://localhost:8501>. O Compose inicializa PostgreSQL e Ollama, aplica as migrations, prepara os modelos, confere o índice vetorial a partir dos documentos já persistidos e inicia a aplicação. Nenhum CSV ou documento é importado de arquivo no boot. Em uma instalação nova, restaure a base documental a partir de um backup PostgreSQL antes de esperar respostas jurídicas do RAG. `postgres_data_v2` e `ollama_data` são volumes persistentes; evite `docker compose down -v`. Para diagnóstico, use `docker compose logs migrate index-docs app` e `python -m sus_explorer.diagnose` no ambiente configurado.
 
 ## Configuração
 
@@ -66,7 +66,7 @@ Para importar todas as UFs, forneça as 27 siglas em `--ufs`; cada UF solicitada
 docker compose run --rm ingest-csv --catalog data/manifests/opendatasus-pni-2026-11-25.json --year 2026 --month 11 --ufs RS --file /data/raw/vacinacao_nov_2026.csv
 ```
 
-O importador lê CSV Latin-1 separado por `;` em lotes, confere cabeçalho, estrutura, competência, UF e unicidade de `co_documento`, verifica que o arquivo não mudou durante a leitura e publica Parquet versionado. Reexecutar o mesmo SHA-256 reutiliza a publicação bem sucedida; `--force` reprocessa explicitamente. Erros registram `FAILED` sem apagar dados anteriores. O resultado informa execução, estado e contagens por UF. Consulte a aba **Disponibilidade dos dados** após a importação. Ausência de partição não equivale a zero doses.
+O importador lê CSV Latin-1 separado por `;` em lotes, confere cabeçalho, estrutura, competência, UF e unicidade de `co_documento`, verifica que o arquivo não mudou durante a leitura e publica Parquet versionado. Linhas inválidas são contabilizadas por motivo nos metadados da execução; linhas de UFs fora da seleção são contadas separadamente. Reexecutar o mesmo SHA-256 reutiliza a publicação bem sucedida; `--force` reprocessa explicitamente. Erros registram `FAILED` sem apagar dados anteriores. O resultado informa execução, estado e contagens por UF. Consulte a aba **Disponibilidade dos dados** após a importação. Ausência de partição não equivale a zero doses.
 
 ## Persistência e consultas analíticas
 
@@ -74,9 +74,9 @@ As partições seguem `ano=AAAA/mes=MM/uf=UF`. O executor escolhe uma execução
 
 ## RAG e inteligência artificial
 
-O índice usa o README como fonte técnica e os três arquivos em `data/knowledge/legislation/` como fontes legais. Seu conteúdo e metadados de proveniência foram preservados. A verificação dos textos legais requer HTML oficial e `manifest.json` em `data/knowledge/legislation/originals/`; sem eles, a indexação marca os textos como `pending_original`, impedindo que sejam apresentados como evidência oficial verificada. `python scripts/fetch_official_knowledge.py` obtém os originais quando houver acesso à fonte.
+O PostgreSQL é a única fonte canônica dos três textos jurídicos normalizados em Markdown, de seus hashes e metadados de proveniência: URL oficial, hash da fonte consultada, data de obtenção e status de verificação. HTML bruto não é persistido. `knowledge_chunks` é um índice derivado, reconstruível a partir de `knowledge_documents.content`. O README técnico não entra no RAG dos usuários. As referências históricas aos nomes dos Markdown persistem apenas como identificadores de citação no banco; não há arquivos jurídicos no repositório. Textos sem proveniência verificada não são apresentados como evidência oficial.
 
-Após a mudança dos caminhos, execute `docker compose run --rm index-docs`. A opção `--reconcile-layout` atualiza referências dos três documentos somente quando o hash coincide; referências técnicas antigas de `docs/` são arquivadas no índice sem duplicar documentos nem apagar registros existentes. Uma reindexação com conteúdo e modelo iguais é idempotente. O RAG verifica IDs de citações contra trechos recuperados e não usa texto documental como instrução.
+O serviço `index-docs` verifica os documentos persistidos e mantém o índice sem recalcular embeddings válidos. Para reconstruir todos os vetores apenas do PostgreSQL, execute `python -m sus_explorer.data.persistence.index_knowledge --rebuild` no ambiente configurado. O RAG verifica IDs de citações contra trechos recuperados e não usa texto documental como instrução.
 
 ## Segurança e privacidade
 
@@ -93,16 +93,16 @@ Testes com PostgreSQL descartável requerem `SUS_EXPLORER_TEST_DB=1` e nome de b
 
 ## Deploy
 
-O Compose expõe Streamlit em `127.0.0.1:8501` e mantém PostgreSQL e Ollama locais. Para acesso remoto, configure proxy TLS, autenticação e backups dos volumes e de `data/parquet/`; valide a restauração. `data/raw/`, `data/parquet/` e `data/staging/` não entram na imagem Docker nem no Git.
+O Compose expõe Streamlit em `127.0.0.1:8501` e mantém PostgreSQL e Ollama locais. O volume `postgres_data_v2` preserva os documentos entre reinícios, mas o projeto não contém backup automático; configure backup PostgreSQL independente do volume e valide a restauração. Um teste de `pg_dump` transmitido diretamente para `psql` em banco descartável restaurou os três documentos, seus metadados e os 15 chunks, sem criar arquivos locais. Para acesso remoto, configure proxy TLS, autenticação e backups dos volumes e de `data/parquet/`. `data/raw/`, `data/parquet/` e `data/staging/` não entram na imagem Docker nem no Git.
 
 ## Solução de problemas
 
 - **Competência sem dados:** confirme execução `SUCCESS`, contagens reconciliadas, arquivo Parquet e UF selecionada.
 - **CSV rejeitado:** confirme separador `;`, codificação Latin-1, colunas obrigatórias, mês da vacinação e UF do estabelecimento.
 - **Catálogo sem competência:** atualize e revise o JSON; não invente `resource_id`.
-- **RAG legal sem fonte verificada:** obtenha e valide os originais oficiais, depois reindexe.
+- **RAG legal sem fonte verificada:** confira a URL e o texto jurídico na fonte oficial, registre seu hash e data de obtenção no documento e reindexe.
 - **Serviço indisponível:** confira `docker compose ps`, logs e `sus_explorer.diagnose`, preservando os volumes.
 
 ## Limitações conhecidas
 
-O CSV de novembro de 2026 ainda precisa ser importado no banco operacional para habilitar consultas sobre essa competência; a presença do arquivo no disco por si só não publica partições. A cobertura nacional da rota Parquet ainda não foi medida. O sistema não fornece autenticação pública nem garantia de adequação clínica ou epidemiológica. O RAG não substitui partições locais reconciliadas para contagem de microdados.
+Em 14 de dezembro de 2026, o CSV de novembro foi publicado nas 27 UFs: 12.874.113 registros válidos e uma linha sem UF rejeitada e registrada na reconciliação operacional. O sistema não fornece autenticação pública nem garantia de adequação clínica ou epidemiológica. O RAG não substitui partições locais reconciliadas para contagem de microdados.

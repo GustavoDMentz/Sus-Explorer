@@ -11,13 +11,16 @@ from sus_explorer.service import SUSExplorer
 from sus_explorer.schemas import QueryPlan
 from copy import deepcopy
 from sus_explorer.rag import INSUFFICIENT_CONTEXT
-from sus_explorer.streamlit_views import render_result
+from sus_explorer.streamlit_views import render_result, render_document_sources
+from sus_explorer.streamlit_ui import install_app_shell, metric_card, query_loading, status_message
+from sus_explorer.availability import inspect_availability, published_partitions, LOCAL_ACQUIRED
+from sus_explorer.data.csv_source import UFS
+from sus_explorer.data.persistence.database import connect_reader
 from sus_explorer.text_safety import strip_remote_images
 
-st.set_page_config(page_title='PET Explorer', page_icon='💉', layout='wide',
+st.set_page_config(page_title='SUS Explorer', page_icon='◈', layout='wide',
                    initial_sidebar_state='expanded')
-st.title('PET Explorer')
-st.caption('Dados públicos de vacinação · consultas verificáveis em doses e registros')
+install_app_shell()
 
 
 def get_explorer():
@@ -130,34 +133,69 @@ def execute_yoy_comparison(payload):
 
 
 configure_local_ai()
+MONTH_NAMES = ('janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho',
+               'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro')
+try:
+    publications = published_partitions(connect_db=connect_reader)
+except Exception:
+    publications = None
+latest_period = max(((item['year'], item['month']) for item in publications.values()), default=None) if publications is not None else None
+latest_year = latest_period[0] if latest_period else None
+available_months = ({item['month'] for item in publications.values() if item['year'] == latest_year}
+                    if latest_year else set())
+available_ufs = {item['uf'] for item in publications.values()} if publications is not None else set()
+latest_ufs = ({item['uf'] for item in publications.values()
+               if (item['year'], item['month']) == latest_period} if latest_period else set())
+period_label = (f'{MONTH_NAMES[latest_period[1] - 1].capitalize()} de {latest_period[0]}'
+                if latest_period else '—')
+competence_value = f'{len(available_months)} de 12' if publications is not None else '—'
+doses_value = f"{sum(item['rows'] for item in publications.values()):,}".replace(',', '.') if publications is not None else '—'
+coverage_value = f'{len(available_ufs)} de {len(UFS)}' if publications is not None else '—'
 
 with st.sidebar:
-    st.header('Como consultar')
-    st.write('Pergunte por período, localidade, vacina ou distribuição. Selecione um exemplo para preencher a pergunta.')
-    examples = [
-        'Quantas doses foram aplicadas no Rio Grande do Sul em 2023?',
-        'Quais foram as cinco vacinas mais aplicadas em Porto Alegre em 2025?',
-        'Quantas doses contra influenza foram aplicadas em Canoas em 2025?',
-        'Compare o número de doses aplicadas no RS em 2022 e 2023.',
-        'Qual foi a variação mensal das doses no RS de janeiro a junho de 2026?',
-    ]
-    for index, example in enumerate(examples):
-        if st.button(example, key=f'example_query_{index}', use_container_width=True):
-            st.session_state['query_question'] = example
-    with st.expander('Recursos desta sessão'):
-        st.checkbox('Guardar histórico nesta sessão', value=True, key='session_history_enabled', help='Até 20 consultas nesta janela do navegador.')
+    st.markdown('<div class="sidebar-identity"><div class="sidebar-brand">◈ <span>SUS Explorer</span></div><div class="sidebar-tagline">Inteligência verificável para dados públicos de vacinação</div></div>', unsafe_allow_html=True)
+    st.markdown('<div class="sidebar-section-label">NAVEGAÇÃO</div>', unsafe_allow_html=True)
+    navigation = (
+        ('Explorar', ':material/home:', 'nav_explore'),
+        ('Histórico', ':material/history:', 'nav_history'),
+        ('Disponibilidade', ':material/database:', 'nav_availability'),
+        ('Fontes e diagnóstico', ':material/description:', 'nav_sources'),
+    )
+    active_section = st.session_state.get('active_section', 'Explorar')
+    for label, icon, key in navigation:
+        if st.button(label, icon=icon, key=key, use_container_width=True,
+                     type='primary' if active_section == label else 'secondary'):
+            st.session_state['active_section'] = label
+            st.rerun()
+    with st.expander('Sessão'):
+        st.checkbox('Guardar histórico nesta sessão', value=True, key='session_history_enabled',
+                    help='Até 20 consultas nesta janela do navegador.')
 
-explorer_tab, history_tab, catalog_tab, sources_tab = st.tabs(
-    ['Explorador de dados', 'Histórico', 'Disponibilidade dos dados', 'Fontes e proveniência']
-)
+if active_section == 'Explorar':
+    st.markdown('<div class="hero"><h1>Converse com os dados do SUS</h1><p>Faça perguntas sobre os dados locais de vacinação e consulte a origem dos resultados.</p></div>', unsafe_allow_html=True)
+    overview = st.columns(4)
+    with overview[0]: metric_card('Competências disponíveis' + (f' · {latest_year}' if latest_year else ''), competence_value, 'partições locais reconciliadas')
+    with overview[1]: metric_card('Última competência disponível', period_label, 'armazenamento local')
+    with overview[2]: metric_card('Doses registradas', doses_value, 'registros nas partições disponíveis')
+    with overview[3]: metric_card('Cobertura geográfica', coverage_value, 'UFs com dados locais')
 
-with explorer_tab:
-    st.info('**Resultados verificáveis**  \nAs respostas utilizam registros oficiais e informam as fontes e os períodos analisados. '
-            'Os resultados são agregados: doses e registros não representam pessoas únicas.')
-    with st.form('query_form'):
-        question = st.text_area('Sua pergunta', key='query_question', max_chars=1000,
-                                placeholder='Qual foi a variação mensal das doses no RS de janeiro a junho de 2026?')
-        st.form_submit_button('Explorar', type='primary', on_click=begin_query)
+    current_payload = st.session_state.get('query_result') or {}
+    conversation = st.session_state.get('conversation_messages', [])
+    current_is_last = (conversation and current_payload and
+                       conversation[-1]['question'] == st.session_state.get('result_question') and
+                       conversation[-1]['result'] == current_payload)
+    for entry in conversation[:-1] if current_is_last else conversation:
+        with st.chat_message('user', avatar=':material/person:'):
+            st.write(entry['question'])
+        with st.chat_message('assistant', avatar=':material/auto_awesome:'):
+            previous = entry['result']
+            previous_answer = (previous.get('clarification_question') if previous.get('needs_clarification')
+                               else (previous.get('failure') or {}).get('message') or previous.get('answer'))
+            if previous.get('result'):
+                render_result(previous, entry['question'])
+            else:
+                st.markdown(strip_remote_images(previous_answer) if previous_answer else 'Consulte o resultado acima.')
+                render_document_sources(previous)
 
     # This is the only place where the current query can render. Replacing this
     # placeholder clears all previous response deltas before synchronous work.
@@ -168,26 +206,46 @@ with explorer_tab:
         pending_question = pending_query['question']
         try:
             with result_area.container():
-                with st.spinner('Consultando os dados e preparando o resultado...', show_time=False):
-                    explorer = get_explorer()
-                    explorer.llm.deterministic_enabled = True
-                    payload = explorer.ask(pending_question)
+                with st.chat_message('user', avatar=':material/person:'):
+                    st.write(pending_question)
+                with st.chat_message('assistant', avatar=':material/auto_awesome:'):
+                    query_loading()
+            explorer = get_explorer()
+            explorer.llm.deterministic_enabled = True
+            context = st.session_state.get('conversation_context')
+            payload = explorer.ask(pending_question, context=context) if context else explorer.ask(pending_question)
             if st.session_state.get('active_query_generation') == generation:
                 st.session_state['query_result'] = payload
                 st.session_state['result_question'] = pending_question
                 st.session_state['query_state'] = visual_state_for(payload)
                 st.session_state.pop('pending_query', None)
+                messages = st.session_state.setdefault('conversation_messages', [])
+                messages.append({'question': pending_question, 'result': deepcopy(payload)})
+                plan = payload.get('plan') or {}
+                if plan.get('operation') == 'document':
+                    st.session_state.pop('conversation_context', None)
+                elif plan.get('operation') in {'count', 'group', 'timeseries', 'temporal', 'latency'}:
+                    st.session_state['conversation_context'] = {
+                        'intent': payload.get('intent') or 'analytic', 'plan': deepcopy(plan),
+                        'pending': list(payload.get('missing_internal') or []),
+                        'question': (context.get('question') if context and payload.get('planner_source') == 'conversation_refinement'
+                                     else pending_question),
+                    }
+                else:
+                    st.session_state.pop('conversation_context', None)
                 if st.session_state.get('session_history_enabled', True):
                     remember_query(pending_question, payload)
         except ValueError as exc:
             if st.session_state.get('active_query_generation') == generation:
                 st.session_state['query_state'] = 'failed'
+                st.session_state['result_question'] = pending_question
                 st.session_state.query_error = ('Pergunta inválida: escreva um texto de até 1000 caracteres.'
                                                 if str(exc).startswith('Question') else 'Não foi possível concluir a consulta. Tente novamente.')
                 st.session_state.pop('pending_query', None)
         except Exception:
             if st.session_state.get('active_query_generation') == generation:
                 st.session_state['query_state'] = 'failed'
+                st.session_state['result_question'] = pending_question
                 st.session_state.query_error = 'Não foi possível concluir a consulta. Tente novamente.'
                 st.session_state.pop('pending_query', None)
         if st.session_state.get('active_query_generation') == generation:
@@ -197,15 +255,27 @@ with explorer_tab:
         if st.session_state.get('query_input_message'):
             st.warning(st.session_state.query_input_message)
         elif st.session_state.get('query_error'):
-            st.error(st.session_state.query_error)
+            with st.chat_message('user', avatar=':material/person:'):
+                st.write(st.session_state.get('result_question', ''))
+            with st.chat_message('assistant', avatar=':material/auto_awesome:'):
+                st.error(st.session_state.query_error)
 
         payload = st.session_state.get('query_result')
         if payload:
+            state, state_label = status_message(payload)
+            if state != 'complete':
+                st.info(f'**{state_label}**  ' + ('Consulte o diagnóstico para o código técnico.' if state == 'service' else 'A resposta preserva a diferença entre ausência e zero.'))
+            current_question = st.session_state.get('result_question', '')
+            if current_question:
+                with st.chat_message('user', avatar=':material/person:'):
+                    st.write(current_question)
             if payload.get('failure'):
                 failure = payload['failure']
-                st.error(failure.get('message', 'A consulta não pôde ser concluída.'))
+                with st.chat_message('assistant', avatar=':material/auto_awesome:'):
+                    st.error(failure.get('message', 'A consulta não pôde ser concluída.'))
             elif payload.get('needs_clarification'):
-                st.warning(strip_remote_images(payload.get('clarification_question') or 'Informe os parâmetros ausentes.'))
+                with st.chat_message('assistant', avatar=':material/auto_awesome:'):
+                    st.warning(strip_remote_images(payload.get('clarification_question') or 'Informe os parâmetros ausentes.'))
             elif payload.get('result'):
                 if payload.get('history_status') == 'unavailable':
                     st.warning('A consulta foi concluída, mas não foi possível registrar no histórico.')
@@ -214,32 +284,45 @@ with explorer_tab:
                     st.caption('Resultado verificado ' + ('com alteração desde a última observação.' if vh.get('changed') else 'sem alteração desde a última observação.'))
                 elif vh.get('status') == 'unavailable':
                     st.warning('Consulta concluída, mas não foi possível salvar o histórico analítico.')
-                render_result(payload, st.session_state.get('result_question', ''), execute_yoy_comparison)
+                with st.chat_message('assistant', avatar=':material/auto_awesome:'):
+                    render_result(payload, st.session_state.get('result_question', ''), execute_yoy_comparison)
             elif payload.get('answer'):
-                st.subheader('Resposta')
-                st.write(strip_remote_images(payload['answer']))
-                if payload.get('sources'):
-                    with st.expander('Fontes documentais consultadas'):
-                        seen_sources = set()
-                        for source in payload['sources']:
-                            key = (source.get('title'), source.get('reference'))
-                            if key in seen_sources:
-                                continue
-                            seen_sources.add(key)
-                            label = source.get('title') or 'Documento oficial'
-                            organization = source.get('organization') or 'Órgão não informado'
-                            section = source.get('section')
-                            article = f" · {section}" if section else ''
-                            if source.get('reference'):
-                                st.markdown(f"[{label}]({source['reference']}) · {organization}{article}")
-                            else:
-                                st.write(strip_remote_images(f"{label} · {organization}{article}"))
+                with st.chat_message('assistant', avatar=':material/auto_awesome:'):
+                    st.markdown(strip_remote_images(payload['answer']))
+                    render_document_sources(payload)
 
-with history_tab:
+    if (not st.session_state.get('query_result') and not st.session_state.get('pending_query')
+            and not st.session_state.get('session_query_history') and latest_period and latest_ufs):
+        suggested_uf = 'RS' if 'RS' in latest_ufs else sorted(latest_ufs)[0]
+        month_name = MONTH_NAMES[latest_period[1] - 1]
+        period_text = f'{month_name} de {latest_period[0]}'
+        suggestions = [
+            (f'{month_name.capitalize()}/{latest_period[0]}', f'Quantas doses foram aplicadas no {suggested_uf} em {period_text}?'),
+            ('Brasil', f'Quantas doses foram aplicadas no Brasil em {period_text}?'),
+            ('Vacinas', f'Quais foram as vacinas mais aplicadas no {suggested_uf} em {period_text}?'),
+        ]
+        st.markdown('<div class="section-label suggestions-label">SUGESTÕES COM DADOS DISPONÍVEIS</div>', unsafe_allow_html=True)
+        suggestion_cols = st.columns(len(suggestions))
+        for index, (label, example) in enumerate(suggestions):
+            if suggestion_cols[index].button(f'{label}  ›', key=f'example_query_{index}', use_container_width=True):
+                st.session_state['query_question'] = example
+                begin_query()
+                st.rerun()
+
+    chat_question = st.chat_input('Pergunte sobre doses, período e localidade disponíveis', key='chat_question')
+    if chat_question:
+        st.session_state['query_question'] = chat_question
+        begin_query()
+        st.rerun()
+
+if active_section == 'Histórico':
     st.subheader('Histórico desta sessão')
     st.caption('Consultas mantidas somente nesta sessão do navegador.')
     if st.button('Limpar histórico da sessão', key='clear_session_history'):
         st.session_state.pop('session_query_history', None)
+        st.session_state.pop('conversation_messages', None)
+        st.session_state.pop('conversation_context', None)
+        st.session_state.pop('query_result', None)
         st.rerun()
     entries = st.session_state.get('session_query_history', [])
     if not entries:
@@ -252,40 +335,41 @@ with history_tab:
                     st.session_state['query_result'] = deepcopy(entry['result'])
                     st.session_state['result_question'] = entry['question']
                     st.session_state.pop('query_error', None)
-                    st.info('Resultado restaurado. Abra a aba Explorador de dados para visualizá-lo.')
+                    st.session_state['active_section'] = 'Explorar'
+                    st.rerun()
 
-with catalog_tab:
+if active_section == 'Disponibilidade':
     st.subheader('Disponibilidade dos dados')
-    st.caption('Consulte a disponibilidade local dos registros oficiais para suas análises.')
+    st.caption('Consulte as competências reconciliadas e publicadas no armazenamento local.')
+    if publications is None:
+        st.error('Não foi possível consultar a disponibilidade local agora. Tente novamente.')
+    else:
+        st.caption(f'{competence_value} competências em {latest_year} · {coverage_value} UFs com dados' if latest_year else 'Nenhuma competência local disponível.')
     st.caption('Apenas resultados agregados chegam ao modelo de linguagem. Contagens muito pequenas são suprimidas antes da apresentação.')
     st.caption('A verificação local não acessa fontes remotas. Atualize a fonte oficial somente quando desejar consultar os metadados publicados.')
-    catalog_uf = st.selectbox('UF', [
-        'AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MT',
-        'MS', 'MG', 'PA', 'PB', 'PR', 'PE', 'PI', 'RJ', 'RN', 'RS',
-        'RO', 'RR', 'SC', 'SP', 'SE', 'TO',
-    ], index=20, key='catalog_uf')
+    uf_options = sorted(UFS)
+    preferred_uf = 'RS' if 'RS' in available_ufs else sorted(available_ufs)[0] if available_ufs else uf_options[0]
+    catalog_uf = st.selectbox('UF', uf_options, index=uf_options.index(preferred_uf), key='catalog_uf')
     catalog_year = st.number_input('Ano', min_value=2000, max_value=2100,
-                                   value=2026, step=1, key='catalog_year')
+                                   value=latest_year or datetime.now().year, step=1, key='catalog_year')
     check_local, refresh_remote = st.columns(2)
     if check_local.button('Verificar disponibilidade local', key='catalog_check'):
         try:
-            from sus_explorer.availability import inspect_availability
-            from sus_explorer.data.persistence.database import connect_reader
             with st.spinner('Consultando a disponibilidade local…'):
                 st.session_state['catalog_result'] = inspect_availability(
-                    uf=catalog_uf, year=int(catalog_year), connect_db=connect_reader)
+                    uf=catalog_uf, year=int(catalog_year), connect_db=connect_reader,
+                    publications=publications)
         except Exception:
             st.session_state.pop('catalog_result', None)
             st.error('Não foi possível consultar a disponibilidade local agora. Tente novamente.')
     if refresh_remote.button('Atualizar fonte oficial', key='catalog_refresh_remote'):
         try:
-            from sus_explorer.availability import inspect_availability, refresh_official_catalogue
-            from sus_explorer.data.persistence.database import connect_reader
+            from sus_explorer.availability import refresh_official_catalogue
             with st.spinner('Consultando metadados publicados na fonte oficial…'):
                 manifest = refresh_official_catalogue(int(catalog_year))
                 st.session_state['catalog_result'] = inspect_availability(
                     uf=catalog_uf, year=int(catalog_year), connect_db=connect_reader,
-                    catalogue=lambda _years: manifest)
+                    catalogue=lambda _years: manifest, publications=publications)
         except Exception:
             st.error('Não foi possível atualizar a fonte oficial agora. A disponibilidade local não foi alterada.')
     catalog = st.session_state.get('catalog_result')
@@ -310,11 +394,11 @@ with catalog_tab:
                            'Um recurso nacional acessível não comprova integridade, cobertura de uma UF ou reconciliação local.')
             else:
                 st.caption('A fonte oficial ainda não foi consultada nesta seleção. A disponibilidade local continua válida mesmo quando a fonte remota não está acessível.')
-            if any(row['Disponibilidade local'] != 'Dados disponíveis e reconciliados' for row in catalog['rows']):
+            if any(row['Disponibilidade local'] != LOCAL_ACQUIRED for row in catalog['rows']):
                 st.warning('Períodos sem dados reconciliados não representam zero doses.')
 
 
-with sources_tab:
+if active_section == 'Fontes e diagnóstico':
     st.subheader('Origem da consulta atual')
     payload = st.session_state.get('query_result')
     result = payload.get('result') if payload else None

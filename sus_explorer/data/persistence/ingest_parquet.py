@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import os
-from collections import deque
+from collections import Counter, deque
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -12,16 +12,31 @@ from .repositories import IngestionRunRepository
 from ..parquet_store import PartitionWriter, normalized
 
 
-def _transform_chunk(rows: list[dict], selected: frozenset[str], period: str) -> list[tuple[str, dict]]:
+def _transform_chunk(rows: list[dict], selected: frozenset[str], period: str) -> tuple[list[tuple[str, dict]], Counter, int]:
     result = []
+    rejected = Counter()
+    out_of_scope = 0
     for row in rows:
         uf = row.get("sg_uf_estabelecimento")
+        if not uf:
+            rejected["missing_uf"] += 1
+            continue
+        if uf not in UFS:
+            rejected["invalid_uf"] += 1
+            continue
         if uf in selected:
-            values = normalized(row, uf)
+            try:
+                values = normalized(row, uf)
+            except ValueError as exc:
+                rejected[str(exc)] += 1
+                continue
             if (values.get("dt_vacina") or "")[:7] != period:
-                raise ValueError("Data de vacinação fora da competência selecionada")
+                rejected["wrong_period"] += 1
+                continue
             result.append((uf, values))
-    return result
+        else:
+            out_of_scope += 1
+    return result, rejected, out_of_scope
 
 
 def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], resource_id: str,
@@ -46,6 +61,7 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
     writers: dict[str, PartitionWriter] = {}
     result: dict[str, dict] = {}
     locks: list[str] = []
+    rejected = Counter()
     try:
         for uf in selected:
             partition = f"ano={year}/mes={month:02d}/uf={uf}"
@@ -78,11 +94,16 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
         buffers = {uf: [] for uf in writers}
         seen = {uf: 0 for uf in writers}
         source_lines = 0
+        out_of_scope = 0
         selected_writers = frozenset(writers)
         period = f"{year:04d}-{month:02d}"
 
         def consume(transformed):
-            for uf, values in transformed:
+            nonlocal out_of_scope
+            accepted, errors, skipped = transformed
+            rejected.update(errors)
+            out_of_scope += skipped
+            for uf, values in accepted:
                 buffers[uf].append(values)
                 seen[uf] += 1
                 if len(buffers[uf]) >= batch_size:
@@ -94,7 +115,8 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
                 for row in reader:
                     source_lines += 1
                     if None in row:
-                        raise ValueError("Linha CSV possui mais colunas que o cabeçalho")
+                        rejected["extra_columns"] += 1
+                        continue
                     consume(_transform_chunk([row], selected_writers, period))
                     if progress and source_lines % 10000 == 0:
                         progress(source_lines)
@@ -105,7 +127,8 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
                     for row in reader:
                         source_lines += 1
                         if None in row:
-                            raise ValueError("Linha CSV possui mais colunas que o cabeçalho")
+                            rejected["extra_columns"] += 1
+                            continue
                         chunk.append(row)
                         if len(chunk) == 2000:
                             pending.append(pool.submit(_transform_chunk, chunk, selected_writers, period))
@@ -120,6 +143,8 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
                         consume(pending.popleft().result())
         for uf, writer in writers.items():
             writer.write(buffers[uf])
+        if source_lines != sum(seen.values()) + sum(rejected.values()) + out_of_scope:
+            raise RuntimeError("Reconciliação das linhas do CSV inválida")
         if require_nonempty and any(count == 0 for count in seen.values()):
             raise ValueError("CSV não contém registros para todas as UFs selecionadas")
         if hash_file(path) != digest:
@@ -137,6 +162,10 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
                 metadata = {"partition": partition, "source_sha256": digest,
                             "storage": "parquet", "schema_version": 1,
                             "source_filename": path.name,
+                            "source_csv_rows": source_lines,
+                            "source_rejected_rows": sum(rejected.values()),
+                            "source_rejection_reasons": dict(rejected),
+                            "out_of_scope_rows": out_of_scope,
                             "snapshot_id": f"{resource}@{digest[:16]}", **published}
                 run = runs.start(source="opendatasus-csv", resource_type="immunization",
                                  source_resource_id=resource, metadata=metadata)
@@ -147,8 +176,10 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
         if progress:
             progress(source_lines)
         return result
-    except Exception:
+    except Exception as exc:
         db.rollback()
+        rejected["duplicate_record_key"] += sum(
+            getattr(writer, "duplicates_found", 0) for writer in writers.values())
         for writer in writers.values():
             writer.abort()
         for uf in writers:
@@ -158,10 +189,13 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
                 failed = runs.start(source="opendatasus-csv", resource_type="immunization",
                                     source_resource_id=resource, metadata={
                                         "partition": partition, "source_sha256": digest,
-                                        "storage": "parquet", "source_filename": path.name})
+                                        "storage": "parquet", "source_filename": path.name,
+                                        "rejected_rows": sum(rejected.values()),
+                                        "rejection_reasons": dict(rejected)})
                 runs.finish(failed["id"], status="FAILED", records_received=0,
                             records_inserted=0, records_updated=0,
-                            error_summary="Parquet ingestion failed before reconciliation")
+                            error_summary=str(exc)[:500] if isinstance(exc, ValueError)
+                            else "Parquet ingestion failed before reconciliation")
                 db.commit()
             except Exception:
                 db.rollback()

@@ -6,15 +6,16 @@ import time
 
 import duckdb
 
-from .data.parquet_store import published_path
 from .data.csv_source import UFS
 from .data.persistence.database import connect_reader
+from .availability import published_partitions
 from .query_result import QueryResult, months, require_ready_plan
 from . import disclosure
 from .terminology import terminology
 
 
 GROUP = {
+    'uf': 'sg_uf_estabelecimento',
     'municipality': 'no_municipio_estabelecimento',
     'sex': 'coalesce(tp_sexo_paciente, co_sexo)',
     'age': "CASE WHEN try_cast(nu_idade_paciente AS INTEGER) BETWEEN 0 AND 120 THEN concat((try_cast(nu_idade_paciente AS INTEGER)//5)*5, '-', (try_cast(nu_idade_paciente AS INTEGER)//5)*5+4) END",
@@ -46,17 +47,10 @@ class DuckDBQueryExecutor:
         files = [(year, month, f'ano={year}/mes={month:02d}/uf={uf}')
                  for year, month in periods for uf in selected_ufs]
         labels = [label for _, _, label in files]
-        with connect_reader() as db:
-            published = db.execute("""SELECT DISTINCT ON (metadata->>'partition') metadata, records_received, records_inserted
-                FROM datasus_ingestion_runs WHERE status='SUCCESS' AND resource_type='immunization'
-                  AND metadata->>'storage'='parquet' AND metadata->>'partition'=ANY(%s)
-                ORDER BY metadata->>'partition', id DESC""", (labels,)).fetchall()
-        reconciled = {row['metadata']['partition']: published_path(row['metadata']) for row in published
-                      if row['metadata'].get('source_rows') == row['records_received']
-                      and row['metadata'].get('parquet_rows') == row['records_inserted']}
-        available = [(year, month, reconciled[label]) for year, month, label in files
-                     if reconciled.get(label) is not None]
-        missing = [label for _, _, label in files if reconciled.get(label) is None]
+        published = published_partitions(connect_db=connect_reader, labels=labels)
+        available = [(year, month, published[label]['path']) for year, month, label in files
+                     if label in published]
+        missing = [label for _, _, label in files if label not in published]
         if not available:
             raise FileNotFoundError('Nenhuma partição Parquet publicada para o período solicitado')
         connection = duckdb.connect(':memory:')
