@@ -38,14 +38,51 @@ def test_national_month_uses_only_published_competence(monkeypatch):
     explorer.knowledge.search.assert_not_called()
 
 
-def test_explicit_other_month_is_not_replaced(monkeypatch):
+def test_application_month_uses_only_available_year_for_that_month(monkeypatch):
+    import sus_explorer.service as service
+    monkeypatch.setattr(service, "published_partitions", lambda **kw: {
+        "one": {"year": 2026, "month": 9},
+        "two": {"year": 2026, "month": 11},
+        "three": {"year": 2025, "month": 11},
+    })
+    question = "Quantas doses de vacinas foram aplicadas no mês de setembro?"
+    plan = deterministic_plan(question)
+    assert plan is not None
+    response = explorer_with(plan).ask(question)
+    assert not response["needs_clarification"]
+    assert response["plan"]["year"] == 2026
+    assert response["plan"]["uf"] is None
+    assert response["plan"]["date_basis"] == "application"
+
+
+def test_multiple_years_asks_only_for_year_and_context_can_supply_it(monkeypatch):
+    import sus_explorer.service as service
+    monkeypatch.setattr(service, "published_partitions", lambda **kw: {
+        "one": {"year": 2025, "month": 9},
+        "two": {"year": 2026, "month": 9},
+    })
+    question = "Quantas doses de vacinas foram aplicadas no mês de setembro?"
+    plan = QueryPlan(operation="count", month=9, status="needs_clarification",
+                     missing=["year", "uf"], clarification_question="De qual ano e UF?")
+    explorer = explorer_with(plan)
+    answer = explorer.ask(question)
+    assert answer["missing_internal"] == ["year"]
+    assert answer["clarification_question"] == "De qual ano?"
+    context = {"intent": "analytic", "plan": QueryPlan(operation="count", year=2026, month=8).model_dump()}
+    answer = explorer.ask(question, context=context)
+    assert answer["plan"]["year"] == 2026
+    assert not answer["needs_clarification"]
+
+
+def test_explicit_other_month_is_preserved_for_application_date(monkeypatch):
     import sus_explorer.service as service
     monkeypatch.setattr(service, "published_partitions", lambda **kw: {
         "ano=2026/mes=11/uf=RS": {"year": 2026, "month": 11}})
     plan = deterministic_plan("Quantas vacinas foram aplicadas em outubro?")
     response = explorer_with(plan).ask("Quantas vacinas foram aplicadas em outubro?")
-    assert response["needs_clarification"]
+    assert not response["needs_clarification"]
     assert response["plan"]["month"] == 10
+    assert response["plan"]["year"] == 2026
 
 
 @pytest.mark.parametrize("message,expected", [

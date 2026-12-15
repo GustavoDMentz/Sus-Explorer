@@ -9,7 +9,7 @@ def install_app_shell() -> None:
     st.markdown(
         """
         <style>
-        :root { --ink:#10212b; --muted:#5d6b75; --line:#dce5e9; --paper:#f7fafb;
+        :root { --ink:#10212b; --muted:#475569; --line:#dce5e9; --paper:#f7fafb;
                 --nav:#0d2028; --nav-muted:#a4bcc3; --nav-hover:#183640;
                 --teal:#087e8b; --mint:#dff3ef; --sidebar-accent:#7ed4d4; }
         .stApp { background:var(--paper); color:var(--ink); }
@@ -33,8 +33,8 @@ def install_app_shell() -> None:
           font-size:1.3rem; font-weight:800; letter-spacing:-.035em; line-height:1.25;
           white-space:nowrap; }
         .sidebar-brand span { color:inherit; }
-        .sidebar-tagline { color:var(--nav-muted); font-size:.78rem; line-height:1.45; }
-        .sidebar-section-label { color:var(--sidebar-accent); font-size:.72rem;
+        .sidebar-tagline { color:var(--nav-muted); font-size:13.5px; line-height:1.5; }
+        .sidebar-section-label { color:var(--sidebar-accent); font-size:12.5px;
           font-weight:750; letter-spacing:.09em; margin:.8rem 0 .3rem;
           padding-bottom:10px; }
         [data-testid="stSidebar"] .stButton button { justify-content:flex-start;
@@ -70,14 +70,22 @@ def install_app_shell() -> None:
         .hero { padding:1rem 1.3rem; border:1px solid var(--line); border-radius:17px;
           background:linear-gradient(135deg,#ffffff 0%,#eef8f7 100%); margin-bottom:.45rem; }
         .hero h1 { margin:0; line-height:1.18; }
-        .hero p { color:var(--muted); margin:.25rem 0 0; max-width:780px; font-size:.91rem; }
-        .metric-card { background:#fff; border:1px solid var(--line); border-radius:13px;
-          padding:.75rem .95rem; height:108px; display:flex; flex-direction:column;
-          justify-content:center; box-shadow:0 2px 10px rgba(16,33,43,.025); }
-        .metric-label { color:var(--muted); font-size:.72rem; font-weight:700; text-transform:uppercase; letter-spacing:.06em; }
-        .metric-value { color:var(--ink); font-size:clamp(1.2rem, 1.7vw, 1.55rem); font-weight:760; margin-top:.2rem; line-height:1.12; }
-        .metric-note { color:var(--muted); font-size:.73rem; margin-top:.1rem; }
-        .section-label { color:var(--muted); font-size:.78rem; font-weight:720; letter-spacing:.08em; text-transform:uppercase; }
+        .hero p { color:var(--muted); margin:2px 0 0; max-width:940px;
+          font-size:16.5px; font-weight:450; line-height:1.6; }
+        .metric-card { border:1px solid var(--metric-border); border-radius:14px;
+          background:var(--metric-bg); padding:1rem 1.1rem; min-height:126px;
+          display:flex; flex-direction:column; justify-content:space-between; gap:.35rem; }
+        .metric-card.blue { --metric-bg:#edf5fc; --metric-border:#d5e5f2; --metric-accent:#356c9f; }
+        .metric-card.green { --metric-bg:#edf7f1; --metric-border:#d5e9dc; --metric-accent:#2f7456; }
+        .metric-card.violet { --metric-bg:#f3f0fa; --metric-border:#e1daf0; --metric-accent:#7656a0; }
+        .metric-card.orange { --metric-bg:#fff5e9; --metric-border:#f1e1ca; --metric-accent:#945a1d; }
+        .metric-head { display:flex; justify-content:space-between; align-items:center; gap:.6rem; }
+        .metric-icon { color:var(--metric-accent); width:22px; height:22px; flex:none; }
+        .metric-label { color:var(--metric-accent); font-size:13.5px; font-weight:600;
+          line-height:1.35; letter-spacing:0; }
+        .metric-value { color:var(--ink); font-size:27px; font-weight:700; line-height:1.15; }
+        .metric-note { color:var(--muted); font-size:13.5px; font-weight:500; line-height:1.4; }
+        .section-label { color:var(--muted); font-size:13px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; }
         .suggestions-label { margin-top:1rem; }
         [data-testid="stChatMessage"] { border:0; border-radius:12px; padding:.35rem .55rem; margin:.35rem 0; }
         [data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] p { line-height:1.55; }
@@ -97,14 +105,28 @@ def install_app_shell() -> None:
         @media (prefers-reduced-motion: reduce) {
           .query-loading-dots span { animation:none; opacity:.75; }
         }
-        [data-testid="stChatInput"] { border-color:#b8d6d9; box-shadow:0 3px 12px rgba(8,126,139,.05); }
+        [data-testid="stChatInput"] { border-color:#a9c9ce; box-shadow:0 3px 12px rgba(8,126,139,.05); }
+        [data-testid="stChatInput"] textarea { color:var(--ink); font-size:16px;
+          font-weight:450; line-height:1.5; }
+        [data-testid="stChatInput"] textarea::placeholder { color:var(--muted); opacity:1; }
+        [data-testid="stChatInput"]:focus-within { border-color:var(--teal);
+          box-shadow:0 0 0 2px rgba(8,126,139,.16); }
+        [data-testid="stMainBlockContainer"] [data-testid="stCaptionContainer"] p {
+          color:var(--muted); font-size:14px; line-height:1.55; }
         div[data-testid="stExpander"] { border-color:var(--line); border-radius:13px; background:#fff; }
-        .source-note { color:var(--muted); font-size:.78rem; }
+        [data-testid="stMainBlockContainer"] [data-testid="stExpander"]
+        [data-testid="stMarkdownContainer"] p { color:var(--muted); font-size:14px;
+          font-weight:450; line-height:1.6; }
+        [data-testid="stMainBlockContainer"] [data-testid="stExpander"] summary
+        [data-testid="stMarkdownContainer"] p { color:var(--ink); font-size:15px;
+          font-weight:600; line-height:1.4; }
+        .source-note { color:var(--muted); font-size:14px; line-height:1.5; }
         .status-dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:#35b779; margin-right:7px; }
         @media (max-width: 800px) {
           [data-testid="stMainBlockContainer"] { padding:20px 18px 3rem; }
           h1 { font-size:1.65rem; }
           .hero { padding:.85rem 1rem; }
+          .hero p { font-size:16px; }
           .metric-card { height:auto; min-height:94px; }
         }
         </style>
@@ -113,10 +135,22 @@ def install_app_shell() -> None:
     )
 
 
-def metric_card(label: str, value: str, note: str = "") -> None:
+def metric_card(label: str, value: str, note: str = "", *, theme: str = "blue", icon: str = "calendar_month") -> None:
+    from html import escape
+    theme = theme if theme in {"blue", "green", "violet", "orange"} else "blue"
+    icons = {
+        "calendar_month": '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18M8 14h2m4 0h2m-8 4h2"/>',
+        "event_available": '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18m-13 5 2.5 2.5L16 12"/>',
+        "vaccines": '<path d="m5 19 9-9m-3-3 6 6m-8-3 5-5m1-2 6 6m-3-7 4 4M3 21l3-1-2-2-1 3Z"/>',
+        "location_on": '<path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/>',
+    }
+    svg = ('<svg class="metric-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+           'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+           + icons.get(icon, icons["calendar_month"]) + '</svg>')
     st.markdown(
-        f'<div class="metric-card"><div class="metric-label">{label}</div>'
-        f'<div class="metric-value">{value}</div><div class="metric-note">{note}</div></div>',
+        f'<div class="metric-card {theme}"><div class="metric-head"><div class="metric-label">{escape(label)}</div>'
+        f'{svg}</div>'
+        f'<div class="metric-value">{escape(str(value))}</div><div class="metric-note">{escape(note)}</div></div>',
         unsafe_allow_html=True,
     )
 

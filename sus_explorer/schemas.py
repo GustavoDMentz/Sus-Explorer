@@ -58,6 +58,7 @@ class QueryPlan(BaseModel):
 
     year: int | None = Field(default=None, ge=2020, le=2100)
     month: int | None = Field(default=None, ge=1, le=12)
+    date_basis: Literal["competence", "application"] = "competence"
     day: int | None = Field(default=None, ge=1, le=31)
 
     start_year: int | None = None

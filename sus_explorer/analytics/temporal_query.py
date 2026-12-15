@@ -122,6 +122,7 @@ def _monthly_source(plan: QueryPlan, execute_source, *, allow_empty=False):
     )
     source_query = {
         "operation": "timeseries", "granularity": "monthly",
+        "date_basis": plan.date_basis,
         "start_year": plan.start_year, "start_month": plan.start_month,
         "end_year": plan.end_year, "end_month": plan.end_month,
         "filters": {key: getattr(plan, key) for key in FILTER_FIELDS},

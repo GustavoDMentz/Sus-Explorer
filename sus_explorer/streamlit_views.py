@@ -215,6 +215,9 @@ def render_monthly(payload, question='', comparison_executor=None):
         st.markdown(strip_remote_images(payload['answer']))
     st.subheader('Análise mensal')
     st.caption(f"{month_label(rows[0]['period'])} — {month_label(rows[-1]['period'])} · Doses/registros, não pessoas vacinadas")
+    origin = provenance.get('source_provenance', provenance)
+    if origin.get('missing_partitions'):
+        st.caption('A cobertura dos dados é parcial; a série considera apenas os registros disponíveis.')
     with st.expander('Resumo da série'):
         st.write('Total observado' + (' (parcial)' if summary['total_is_partial'] else '') + ': **' + dose_display(summary['observed_total']) + '** registros de vacinação.')
         st.write('Maior volume mensal: **' + dose_display(summary['peak']['value']) + '** em ' + (', '.join(month_label(p) for p in summary['peak']['periods']) or 'período indisponível') + '.')
@@ -318,7 +321,8 @@ def render_monthly(payload, question='', comparison_executor=None):
             st.caption(f"Referência interanual: {reference['reference_period']['start']} a {reference['reference_period']['end']}, com os mesmos filtros.")
         st.caption('Nulls não são zero; diferenças não atravessam lacunas. Números sem representação segura no navegador permanecem na tabela exata.')
         for warning in result.get('warnings', []):
-            st.warning(warning)
+            if not warning.startswith('Algumas partições mensais não estavam disponíveis:'):
+                st.warning(warning)
         st.download_button('Baixar tabela CSV', display_table.to_csv(index=False).encode('utf-8-sig'), 'sus_explorer_mensal.csv', 'text/csv', on_click='ignore')
 
 
@@ -343,7 +347,8 @@ def render_analytic_source(payload):
         return
     interval = (f"{plan['start_month']:02d}/{plan['start_year']} a {plan['end_month']:02d}/{plan['end_year']}"
                 if all(plan.get(name) is not None for name in ('start_month', 'start_year', 'end_month', 'end_year')) else None)
-    filters = [f"Competência: {plan['month']:02d}/{plan['year']}" if plan.get('month') and plan.get('year') else f"Ano: {plan['year']}" if plan.get('year') else None,
+    basis = 'Data de aplicação' if plan.get('date_basis') == 'application' else 'Competência de publicação'
+    filters = [f"{basis}: {plan['month']:02d}/{plan['year']}" if plan.get('month') and plan.get('year') else f"{basis}: {plan['year']}" if plan.get('year') else None,
                f"Período: {interval}" if interval else None,
                f"Abrangência: {plan.get('uf') or 'Brasil'}", "Métrica: doses/registros",
                f"Município: {plan['municipality_name']}" if plan.get('municipality_name') else None,
@@ -356,6 +361,10 @@ def render_analytic_source(payload):
     with st.expander('Origem e recorte dos dados'):
         st.write('Registros oficiais SI-PNI em arquivos Parquet, consultados com DuckDB.')
         st.write(' · '.join(item for item in filters if item))
+        provenance = (payload.get('result') or {}).get('provenance') or {}
+        origin = provenance.get('source_provenance', provenance)
+        if origin.get('missing_partitions'):
+            st.write('Cobertura parcial: faltam dados publicados para parte do período ou das UFs consultadas.')
 
 
 def render_result(payload, question='', comparison_executor=None):
@@ -402,6 +411,11 @@ def render_result(payload, question='', comparison_executor=None):
     if operation not in ('count', 'group', 'latency') and payload.get('answer'):
         st.markdown(strip_remote_images(payload['answer']))
     render_document_sources(payload)
+    provenance = result.get('provenance') or {}
+    origin = provenance.get('source_provenance', provenance)
+    if origin.get('missing_partitions'):
+        st.caption('A cobertura dos dados é parcial; o total considera apenas os registros disponíveis.')
     for warning in result.get('warnings', []):
-        st.warning(warning)
+        if not warning.startswith('Algumas partições mensais não estavam disponíveis:'):
+            st.warning(warning)
     render_analytic_source(payload)

@@ -46,7 +46,13 @@ def count_answer(plan, data):
     value = ((data.get('count_display') or 'contagem suprimida') if data.get('suppressed')
              else number(data.get('doses')))
     when = f'Em {period(plan)}, ' if period(plan) else ''
-    return f'{when}{location(plan)} contabilizou **{value} registros de vacinação**.'
+    answer = f'{when}{location(plan)} contabilizou **{value} registros de vacinação**.'
+    vaccine = plan.get('vaccine_text') if isinstance(plan, dict) else plan.vaccine_text
+    vaccine_code = plan.get('vaccine_code') if isinstance(plan, dict) else plan.vaccine_code
+    uf = plan.get('uf') if isinstance(plan, dict) else plan.uf
+    if not vaccine and not vaccine_code and not uf:
+        answer = answer[:-1] + ', considerando todas as vacinas presentes na base disponível.'
+    return answer
 
 
 def group_answer(plan, data):

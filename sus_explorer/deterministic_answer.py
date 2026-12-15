@@ -16,7 +16,8 @@ def render(plan, result) -> str:
     if plan.operation == "group":
         return group_answer(plan, data)
     if plan.operation in ("timeseries", "temporal"):
-        return "A série mensal está apresentada abaixo, com os valores por competência."
+        basis = "data de aplicação" if plan.date_basis == "application" else "competência de publicação"
+        return f"A série mensal está apresentada abaixo, com os valores por {basis}."
     if plan.operation == "latency":
         return "A latência foi calculada sobre os registros válidos da consulta."
     return "A consulta foi concluída com dados agregados verificáveis."

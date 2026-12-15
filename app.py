@@ -172,12 +172,12 @@ with st.sidebar:
                     help='Até 20 consultas nesta janela do navegador.')
 
 if active_section == 'Explorar':
-    st.markdown('<div class="hero"><h1>Converse com os dados do SUS</h1><p>Faça perguntas sobre os dados locais de vacinação e consulte a origem dos resultados.</p></div>', unsafe_allow_html=True)
+    st.markdown('<div class="hero"><h1>Converse com os dados do SUS</h1><p>Explore dados de vacinação, compare indicadores e obtenha respostas fundamentadas em registros oficiais do SUS.</p></div>', unsafe_allow_html=True)
     overview = st.columns(4)
-    with overview[0]: metric_card('Competências disponíveis' + (f' · {latest_year}' if latest_year else ''), competence_value, 'partições locais reconciliadas')
-    with overview[1]: metric_card('Última competência disponível', period_label, 'armazenamento local')
-    with overview[2]: metric_card('Doses registradas', doses_value, 'registros nas partições disponíveis')
-    with overview[3]: metric_card('Cobertura geográfica', coverage_value, 'UFs com dados locais')
+    with overview[0]: metric_card('Meses disponíveis', competence_value, f'Em {latest_year}' if latest_year else '', theme='blue', icon='calendar_month')
+    with overview[1]: metric_card('Última competência', period_label, 'Mês mais recente com dados', theme='green', icon='event_available')
+    with overview[2]: metric_card('Doses registradas', doses_value, 'Total na base disponível', theme='violet', icon='vaccines')
+    with overview[3]: metric_card('Cobertura geográfica', coverage_value, 'Unidades da Federação', theme='orange', icon='location_on')
 
     current_payload = st.session_state.get('query_result') or {}
     conversation = st.session_state.get('conversation_messages', [])
@@ -263,8 +263,8 @@ if active_section == 'Explorar':
         payload = st.session_state.get('query_result')
         if payload:
             state, state_label = status_message(payload)
-            if state != 'complete':
-                st.info(f'**{state_label}**  ' + ('Consulte o diagnóstico para o código técnico.' if state == 'service' else 'A resposta preserva a diferença entre ausência e zero.'))
+            if state == 'service':
+                st.info(f'**{state_label}** Consulte o diagnóstico para o código técnico.')
             current_question = st.session_state.get('result_question', '')
             if current_question:
                 with st.chat_message('user', avatar=':material/person:'):

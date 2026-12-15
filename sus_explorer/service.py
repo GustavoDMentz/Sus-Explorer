@@ -236,6 +236,8 @@ class SUSExplorer:
         elapsed("planning_ms", planning_started)
         planner_source = "conversation_refinement" if followup_plan else getattr(self.llm, "last_planner_source", None)
         try:
+            plan = self._date_basis(question, plan, followup_plan is not None)
+            plan = self._context_year(question, plan, context)
             plan, assumed_period = self._single_available_period(question, plan)
             plan = self._optional_geography(plan)
         except Exception as exc:
@@ -389,15 +391,49 @@ class SUSExplorer:
         })
 
     @staticmethod
-    def _optional_geography(plan: QueryPlan) -> QueryPlan:
-        if (plan.operation not in {"count", "group", "timeseries", "latency"}
-                or plan.uf or plan.municipality_name or plan.municipality_code
-                or "uf" not in plan.missing):
+    def _context_year(question: str, plan: QueryPlan, context: dict | None) -> QueryPlan:
+        previous = (context or {}).get("plan") or {}
+        if (plan.operation not in {"count", "group"} or plan.year is not None
+                or plan.month is None or not isinstance(previous.get("year"), int)
+                or re.search(r"\b(?:19|20)\d{2}\b", question)):
             return plan
         payload = plan.model_dump()
-        payload["missing"] = [field for field in plan.missing if field != "uf"]
-        if not payload["missing"] and plan.status == "needs_clarification":
+        payload["year"] = previous["year"]
+        payload["missing"] = [name for name in payload["missing"] if name not in {"year", "period"}]
+        if payload["status"] == "needs_clarification" and not payload["missing"]:
             payload.update(status="ready", clarification_question=None)
+        return QueryPlan.model_validate(payload)
+
+    @staticmethod
+    def _date_basis(question: str, plan: QueryPlan, refinement: bool) -> QueryPlan:
+        normalized = "".join(c for c in unicodedata.normalize("NFKD", question.casefold())
+                             if not unicodedata.combining(c))
+        if re.search(r"\b(?:competencia|publicad[oa]s?|publicacao)\b", normalized):
+            basis = "competence"
+        elif re.search(r"\b(?:aplicad[ao]s?|aplicacao|data de vacinacao)\b", normalized):
+            basis = "application"
+        elif refinement:
+            return plan
+        else:
+            return plan
+        return plan.model_copy(update={"date_basis": basis})
+
+    @staticmethod
+    def _optional_geography(plan: QueryPlan) -> QueryPlan:
+        if plan.operation not in {"count", "group", "timeseries", "latency"}:
+            return plan
+        optional = set()
+        if not (plan.uf or plan.municipality_name or plan.municipality_code):
+            optional.add("uf")
+        if not any(field in optional for field in plan.missing):
+            return plan
+        payload = plan.model_dump()
+        payload["missing"] = [field for field in plan.missing if field not in optional]
+        if plan.status == "needs_clarification":
+            if not payload["missing"]:
+                payload.update(status="ready", clarification_question=None)
+            elif payload["missing"] == ["year"]:
+                payload["clarification_question"] = "De qual ano?"
         return QueryPlan.model_validate(payload)
 
     @staticmethod
@@ -409,10 +445,16 @@ class SUSExplorer:
             return plan, None
         publications = published_partitions(connect_db=connect_reader)
         periods = {(item["year"], item["month"]) for item in publications.values()}
-        if len(periods) != 1:
-            return plan, None
-        year, month = next(iter(periods))
-        if plan.month is not None and plan.month != month:
+        if plan.month is not None:
+            years = {year for year, month in periods if month == plan.month}
+            if not years and plan.date_basis == "application":
+                years = {year for year, _ in periods}
+            if len(years) != 1:
+                return plan, None
+            year, month = next(iter(years)), plan.month
+        elif len(periods) == 1:
+            year, month = next(iter(periods))
+        else:
             return plan, None
         payload = plan.model_dump()
         payload.update(year=year, month=month)
