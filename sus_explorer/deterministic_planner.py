@@ -71,7 +71,7 @@ _COUNT = re.compile(
 _NATIONAL_MONTH_COUNT = re.compile(
     rf"(?:quantas? (?:doses|vacinas|registros)(?: de vacinas)? foram aplicad[ao]s|"
     rf"qual o total de (?:doses|registros))"
-    rf" (?:em |no )?(?P<month>{MONTH})(?: de (?P<year>{YEAR}))?\??",
+    rf" (?:em |no (?:mes de )?)?(?P<month>{MONTH})(?: de (?P<year>{YEAR}))?\??",
     re.IGNORECASE,
 )
 _ANNUAL_COUNT = re.compile(

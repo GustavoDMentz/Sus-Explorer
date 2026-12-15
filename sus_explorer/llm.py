@@ -99,6 +99,11 @@ ANÁLISE TEMPORAL DERIVADA:
 - Quando houver município, informe municipality_name. O sistema validará o município
   no catálogo oficial antes de pedir UF; não invente código ou UF.
 - Vacina textual explícita usa vaccine_text; não invente vaccine_code.
+- Perguntas sobre doses aplicadas ou data de vacinação usam date_basis="application"
+  (dt_vacina). Perguntas sobre competência ou publicação usam
+  date_basis="competence". Na dúvida, use competência e não confunda os dois recortes.
+- UF ausente significa todas as UFs publicadas; vacina ausente significa todos os
+  imunizantes. Não peça esses filtros opcionais.
 - INTEGRIDADE SEMÂNTICA: cada restrição explícita (período, local, vacina,
   sexo, idade, dose, fabricante, agrupamento ou comparação) deve estar
   representada por campo suportado no plano. Nunca descarte um filtro para

@@ -5,6 +5,8 @@ import duckdb
 import pytest
 
 from sus_explorer.data.parquet_store import PartitionWriter, normalized
+from sus_explorer.data.csv_source import open_reader
+from sus_explorer.data.persistence.ingest_parquet import _source_tail
 from sus_explorer.data.persistence.local_csv import import_local_csv
 
 
@@ -62,3 +64,19 @@ def test_small_csv_converts_to_parquet_and_rejects_duplicate(tmp_path, monkeypat
             duplicate.publish()
     finally:
         duplicate.abort()
+
+
+def test_truncated_zero_padded_source_preserves_complete_rows(tmp_path):
+    source = tmp_path / "padded.csv"
+    source.write_bytes(
+        b"co_documento;co_vacina;dt_vacina;co_municipio_estabelecimento;sg_uf_estabelecimento\n"
+        b"synthetic-1;9;2026-08-01;1200401;AC\n"
+        b"synthetic-2;9;2026-08-01" + b"\0" * (2 * 1024 * 1024)
+    )
+    end, fragment, padding = _source_tail(source)
+    with open_reader(source, end_offset=end) as reader:
+        rows = list(reader)
+    assert len(rows) == 1
+    assert rows[0]["co_documento"] == "synthetic-1"
+    assert fragment == b"synthetic-2;9;2026-08-01"
+    assert padding == 2 * 1024 * 1024

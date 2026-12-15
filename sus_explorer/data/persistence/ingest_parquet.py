@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import os
+import gzip
+import json
+import uuid
 from collections import Counter, deque
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -9,34 +12,72 @@ from pathlib import Path
 from .database import connect_ingest
 from ..csv_source import UFS, hash_file, open_reader
 from .repositories import IngestionRunRepository
-from ..parquet_store import PartitionWriter, normalized
+from ..parquet_store import PartitionWriter, normalized, root
 
 
-def _transform_chunk(rows: list[dict], selected: frozenset[str], period: str) -> tuple[list[tuple[str, dict]], Counter, int]:
+def _source_tail(path: Path) -> tuple[int | None, bytes, int]:
+    """Ignore zero padding after a truncated final row, retaining that row for audit."""
+    size = path.stat().st_size
+    with path.open("rb") as stream:
+        stream.seek(size - 1)
+        if stream.read(1) != b"\0":
+            return None, b"", 0
+        position = size
+        while position:
+            length = min(position, 8 * 1024 * 1024)
+            position -= length
+            stream.seek(position)
+            block = stream.read(length)
+            last = len(block.rstrip(b"\0")) - 1
+            if last >= 0:
+                data_end = position + last + 1
+                break
+        else:
+            raise ValueError("CSV contém apenas bytes NUL")
+        if block[last] == 10:
+            return data_end, b"", size - data_end
+        position = data_end
+        while position:
+            length = min(position, 1024 * 1024)
+            position -= length
+            stream.seek(position)
+            block = stream.read(length)
+            newline = block.rfind(b"\n")
+            if newline >= 0:
+                valid_end = position + newline + 1
+                if data_end - valid_end > 1024 * 1024:
+                    raise ValueError("Fragmento final excede o limite de auditoria")
+                stream.seek(valid_end)
+                return valid_end, stream.read(data_end - valid_end), size - data_end
+        raise ValueError("CSV sem linha completa")
+
+
+def _transform_chunk(rows: list[dict], selected: frozenset[str]):
     result = []
     rejected = Counter()
+    rejected_rows = []
     out_of_scope = 0
     for row in rows:
         uf = row.get("sg_uf_estabelecimento")
         if not uf:
             rejected["missing_uf"] += 1
+            rejected_rows.append(("missing_uf", row))
             continue
         if uf not in UFS:
             rejected["invalid_uf"] += 1
+            rejected_rows.append(("invalid_uf", row))
             continue
         if uf in selected:
             try:
                 values = normalized(row, uf)
             except ValueError as exc:
                 rejected[str(exc)] += 1
-                continue
-            if (values.get("dt_vacina") or "")[:7] != period:
-                rejected["wrong_period"] += 1
+                rejected_rows.append((str(exc), row))
                 continue
             result.append((uf, values))
         else:
             out_of_scope += 1
-    return result, rejected, out_of_scope
+    return result, rejected, out_of_scope, rejected_rows
 
 
 def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], resource_id: str,
@@ -55,6 +96,7 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
     if not 1 <= workers <= 6:
         raise ValueError("ETL_TRANSFORM_WORKERS deve estar entre 1 e 6")
     digest = source_sha256 or hash_file(path)
+    valid_end, partial_tail, padding_bytes = _source_tail(path)
     own = connection is None
     db = connection or connect_ingest()
     runs = IngestionRunRepository(db)
@@ -62,6 +104,8 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
     result: dict[str, dict] = {}
     locks: list[str] = []
     rejected = Counter()
+    rejection_work = None
+    rejection_path = None
     try:
         for uf in selected:
             partition = f"ano={year}/mes={month:02d}/uf={uf}"
@@ -93,16 +137,24 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
             return result
         buffers = {uf: [] for uf in writers}
         seen = {uf: 0 for uf in writers}
-        source_lines = 0
+        source_lines = int(bool(partial_tail))
+        if partial_tail:
+            rejected["truncated_final_row"] += 1
         out_of_scope = 0
         selected_writers = frozenset(writers)
         period = f"{year:04d}-{month:02d}"
+        rejection_dir = root() / ".rejected"
+        rejection_dir.mkdir(parents=True, exist_ok=True)
+        rejection_work = rejection_dir / f".{period}-{uuid.uuid4()}.jsonl.gz"
+        rejection_path = rejection_dir / f"{period}-{uuid.uuid4()}.jsonl.gz"
 
-        def consume(transformed):
+        def consume(transformed, rejection_stream):
             nonlocal out_of_scope
-            accepted, errors, skipped = transformed
+            accepted, errors, skipped, invalid = transformed
             rejected.update(errors)
             out_of_scope += skipped
+            for reason, row in invalid:
+                rejection_stream.write(json.dumps({"reason": reason, "row": row}, ensure_ascii=False) + "\n")
             for uf, values in accepted:
                 buffers[uf].append(values)
                 seen[uf] += 1
@@ -110,14 +162,19 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
                     writers[uf].write(buffers[uf])
                     buffers[uf].clear()
 
-        with open_reader(path) as reader:
+        with gzip.open(rejection_work, "wt", encoding="utf-8") as rejection_stream, open_reader(path, end_offset=valid_end) as reader:
+            if partial_tail:
+                rejection_stream.write(json.dumps({"reason": "truncated_final_row",
+                                                   "row_fragment": partial_tail.decode("latin-1"),
+                                                   "trailing_nul_bytes": padding_bytes}, ensure_ascii=False) + "\n")
             if workers == 1:
                 for row in reader:
                     source_lines += 1
                     if None in row:
                         rejected["extra_columns"] += 1
+                        rejection_stream.write(json.dumps({"reason": "extra_columns", "row": row}, ensure_ascii=False) + "\n")
                         continue
-                    consume(_transform_chunk([row], selected_writers, period))
+                    consume(_transform_chunk([row], selected_writers), rejection_stream)
                     if progress and source_lines % 10000 == 0:
                         progress(source_lines)
             else:
@@ -128,19 +185,20 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
                         source_lines += 1
                         if None in row:
                             rejected["extra_columns"] += 1
+                            rejection_stream.write(json.dumps({"reason": "extra_columns", "row": row}, ensure_ascii=False) + "\n")
                             continue
                         chunk.append(row)
                         if len(chunk) == 2000:
-                            pending.append(pool.submit(_transform_chunk, chunk, selected_writers, period))
+                            pending.append(pool.submit(_transform_chunk, chunk, selected_writers))
                             chunk = []
                             if len(pending) >= workers * 2:
-                                consume(pending.popleft().result())
+                                consume(pending.popleft().result(), rejection_stream)
                         if progress and source_lines % 10000 == 0:
                             progress(source_lines)
                     if chunk:
-                        pending.append(pool.submit(_transform_chunk, chunk, selected_writers, period))
+                        pending.append(pool.submit(_transform_chunk, chunk, selected_writers))
                     while pending:
-                        consume(pending.popleft().result())
+                        consume(pending.popleft().result(), rejection_stream)
         for uf, writer in writers.items():
             writer.write(buffers[uf])
         if source_lines != sum(seen.values()) + sum(rejected.values()) + out_of_scope:
@@ -155,6 +213,7 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
             if published["source_rows"] != seen[uf] or published["parquet_rows"] != seen[uf]:
                 raise RuntimeError("Reconciliação Parquet inválida")
             published_by_uf[uf] = published
+        os.replace(rejection_work, rejection_path)
         with db.transaction():
             for uf, published in published_by_uf.items():
                 partition = f"ano={year}/mes={month:02d}/uf={uf}"
@@ -165,6 +224,8 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
                             "source_csv_rows": source_lines,
                             "source_rejected_rows": sum(rejected.values()),
                             "source_rejection_reasons": dict(rejected),
+                            "source_rejections_path": str(rejection_path),
+                            "source_trailing_nul_bytes": padding_bytes,
                             "out_of_scope_rows": out_of_scope,
                             "snapshot_id": f"{resource}@{digest[:16]}", **published}
                 run = runs.start(source="opendatasus-csv", resource_type="immunization",
@@ -182,6 +243,13 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
             getattr(writer, "duplicates_found", 0) for writer in writers.values())
         for writer in writers.values():
             writer.abort()
+        failed_rejections = None
+        if rejection_work is not None and rejection_work.exists():
+            failed_rejections = rejection_work.with_name(rejection_work.name + ".failed")
+            os.replace(rejection_work, failed_rejections)
+        elif rejection_path is not None and rejection_path.exists():
+            failed_rejections = rejection_path.with_name(rejection_path.name + ".failed")
+            os.replace(rejection_path, failed_rejections)
         for uf in writers:
             try:
                 partition = f"ano={year}/mes={month:02d}/uf={uf}"
@@ -190,6 +258,7 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
                                     source_resource_id=resource, metadata={
                                         "partition": partition, "source_sha256": digest,
                                         "storage": "parquet", "source_filename": path.name,
+                                        "source_rejections_path": str(failed_rejections) if failed_rejections else None,
                                         "rejected_rows": sum(rejected.values()),
                                         "rejection_reasons": dict(rejected)})
                 runs.finish(failed["id"], status="FAILED", records_received=0,
