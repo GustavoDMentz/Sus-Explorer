@@ -93,6 +93,32 @@ def test_generated_citation_must_be_one_of_the_retrieved_hits():
     assert diagnostics["fallback_reason"] == "citation_or_response_validation_failed"
 
 
+def test_document_synthesis_uses_short_model_citations_and_keeps_verified_sources():
+    client = Mock()
+    client.chat.return_value = json.dumps({
+        "answer": "O SUS combina universalidade (C1.I) e descentralização (C2.II).",
+        "citations": ["C1", "C2"],
+    })
+    references = ["official:" + "a" * 64 + "#chunk-1",
+                  "official:" + "b" * 64 + "#chunk-2"]
+    hits = [{"document_id": index, "chunk_index": index, "title": "Lei",
+             "original_reference": reference.split("#chunk-")[0],
+             "content": "Universalidade e descentralização são diretrizes do SUS."}
+            for index, reference in enumerate(references, 1)]
+    diagnostics = {}
+
+    answer = answer_with_context(client, "Quais princípios e diretrizes?", {},
+                                 hits, diagnostics, synthesize=True)
+
+    prompt = client.chat.call_args.args[0][1]["content"]
+    assert all(reference not in prompt for reference in references)
+    assert '"citation_id": "C1"' in prompt
+    assert client.chat.call_args.kwargs["max_tokens"] == 1024
+    assert diagnostics["used_citation_ids"] == references
+    assert "universalidade" in answer
+    assert "C1" not in answer and "C2" not in answer
+
+
 def test_public_health_question_does_not_match_product_document_domain():
     from sus_explorer.document_catalog import documentary_domain
     assert documentary_domain("O que é o SUS e quais leis o regulamentam?") == "public_health"
