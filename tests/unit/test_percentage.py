@@ -68,8 +68,8 @@ def test_sparse_chart_and_summary():
     chart = monthly_chart(result,'pct_change')
     assert chart.data['Valor'].tolist() == [25,-20]
     assert chart.data['Trecho'].nunique() == 2
-    assert '25.00%' in percentage_summary(observations)
-    assert '20.00%' in percentage_summary(observations)
+    assert '25,00%' in percentage_summary(observations)
+    assert '20,00%' in percentage_summary(observations)
     assert chart.to_dict()['mark']['type'] == 'bar'
     assert monthly_chart(result).data['Valor'].tolist() == [100,125,150,120]
 

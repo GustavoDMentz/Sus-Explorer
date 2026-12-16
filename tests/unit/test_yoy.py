@@ -166,7 +166,7 @@ def test_broken_percent_bar_keeps_exact_values_and_annotation():
     assert chart.data['Valor'].tolist()==[300,100,-50]
     assert chart.data['Valor visual'].tolist()==[100,100,-50]
     assert chart.data['Interrompida'].tolist()==[True,False,False]
-    assert chart.data['Anotação'].tolist()[0]=='300.00%'
+    assert chart.data['Anotação'].tolist()[0]=='300,00%'
     spec=chart.to_dict()
     assert len(spec['layer'])==3
     assert spec['layer'][1]['mark']['text']=='//'

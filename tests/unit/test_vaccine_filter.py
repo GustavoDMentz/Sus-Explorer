@@ -41,7 +41,8 @@ def test_vaccine_and_sex_filters_use_published_local_partition(tmp_path, monkeyp
                 "source_rows": 12, "parquet_rows": 12, "parquet_path": str(path),
                 "parquet_bytes": path.stat().st_size}
     monkeypatch.setattr("sus_explorer.duckdb_executor.connect_reader",
-                        lambda: Reader([{"metadata": metadata, "records_received": 12, "records_inserted": 12}]))
+                        lambda: Reader([{"metadata": metadata, "status": "SUCCESS", "finished_at": None,
+                                 "records_received": 12, "records_inserted": 12}]))
     executor = DuckDBQueryExecutor()
     base = {"year": 2026, "month": 11, "uf": "RS"}
     assert executor.execute(QueryPlan(operation="count", **base)).data["doses"] == 12

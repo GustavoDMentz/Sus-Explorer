@@ -384,7 +384,8 @@ if active_section == 'Disponibilidade':
                     'Período': row['Período'],
                     'Disponibilidade local': row['Disponibilidade local'],
                     'Fonte oficial': row['Fonte oficial'] if catalog['remote_checked'] else 'Não consultada',
-                    'Registros locais': row['Registros locais'] if row['Registros locais'] is not None else '—',
+                    # Coluna sempre textual: misturar int e '—' quebra a conversão Arrow.
+                    'Registros locais': str(row['Registros locais']) if row['Registros locais'] is not None else '—',
                     'Última atualização': display_datetime(row['Última atualização']),
                     'Tamanho do recurso': display_bytes(row['Tamanho do recurso']),
                 })
@@ -410,7 +411,7 @@ if active_section == 'Fontes e diagnóstico':
         executor = origin.get('executor', 'duckdb')
         columns = st.columns(3)
         columns[0].write('**Fonte**')
-        columns[0].write('Registros oficiais SI-PNI' if executor == 'duckdb' else 'Origem não verificada')
+        columns[0].write('Registros SI-PNI importados pelo operador' if executor == 'duckdb' else 'Origem não verificada')
         columns[1].write('**Período**')
         columns[1].write(str(origin.get('period') or '—'))
         columns[2].write('**Cobertura dos dados**')

@@ -25,8 +25,7 @@ def test_each_new_query_replaces_the_current_visual_state(monkeypatch):
     at.run()
 
     def submit(question):
-        at.text_area(key="query_question").set_value(question)
-        at.button(key="FormSubmitter:query_form-Explorar").click().run()
+        at.chat_input(key="chat_question").set_value(question).run()
         assert not at.exception
 
     submit("Consulta quantitativa")

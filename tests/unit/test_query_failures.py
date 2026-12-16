@@ -24,7 +24,7 @@ def test_simple_regex_plan_uses_aggregated_fallback_without_text_model():
 
     response = explorer.ask("Quantas doses foram aplicadas no RS em 2024?")
 
-    assert response["answer"].startswith("Foram registrados 12")
+    assert "**12 registros de vacinação**" in response["answer"]
     assert response["profiling"]["generation_mode"] == "deterministic"
 
 

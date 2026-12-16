@@ -359,7 +359,8 @@ def render_analytic_source(payload):
                f"Idade máxima: {plan['age_max']}" if plan.get('age_max') is not None else None,
                f"Agrupamento: {plan['group_by']}" if plan.get('group_by') else None]
     with st.expander('Origem e recorte dos dados'):
-        st.write('Registros oficiais SI-PNI em arquivos Parquet, consultados com DuckDB.')
+        st.write('Registros SI-PNI de CSV informado pelo operador, em Parquet, consultados com DuckDB. '
+                 'A origem do arquivo não é verificada automaticamente.')
         st.write(' · '.join(item for item in filters if item))
         provenance = (payload.get('result') or {}).get('provenance') or {}
         origin = provenance.get('source_provenance', provenance)

@@ -19,7 +19,8 @@ def test_catalog_reports_completed_partition_and_absence(monkeypatch, tmp_path):
     db = fake_db([{"id": 7, "status": "SUCCESS", "records_received": 9,
                    "records_inserted": 9,
                    "metadata": {"partition": "ano=2026/mes=05/uf=RS", "source_rows": 9,
-                                "parquet_rows": 9, "storage": "parquet"},
+                                "parquet_rows": 9, "storage": "parquet",
+                                "parquet_path": str(parquet), "parquet_bytes": 0},
                    "finished_at": datetime(2026, 5, 12, tzinfo=timezone.utc)}])
     result = inspect_availability(uf="RS", year=2026, connect_db=lambda: db)
     assert len(result["rows"]) == 12
