@@ -280,7 +280,10 @@ def semantic_issues(question: str, plan: QueryPlan) -> tuple[list[str], list[str
     if plan.vaccine_code and plan.vaccine_code not in re.findall(r"\d+", normalized) and not (groups or acronyms):
         issues.append("código de vacina não mencionado na pergunta")
     for name in _MANUFACTURERS:
-        if re.search(rf"\b{re.escape(name)}\b", normalized) and name not in planned_vaccine:
+        # A manufacturer alone ("doses da Pfizer") is not a vaccine: it must come
+        # with a vaccine the question names and be part of the planned name.
+        if re.search(rf"\b{re.escape(name)}\b", normalized) and (
+                name not in planned_vaccine or not (groups or acronyms)):
             unsupported.append("fabricante (só como parte do nome oficial da vacina)")
             break
 
@@ -310,6 +313,61 @@ def semantic_issues(question: str, plan: QueryPlan) -> tuple[list[str], list[str
     if requested and plan.operation == "group" and grouped != requested:
         issues.append("agrupamento")
     return list(dict.fromkeys(unsupported)), list(dict.fromkeys(issues))
+
+
+# What a model may say is missing when the question in fact states it.
+_SLOT_LABELS = re.compile(
+    r"(?:year|ano|month|mes|period|periodo|start_year|start_month|end_year|end_month|"
+    r"competencia|uf|estado|state|sigla da uf)")
+
+
+def fill_explicit_slots(question: str, plan: QueryPlan) -> QueryPlan:
+    """Fill a count/group plan's year, month and UF when the question states exactly one.
+
+    Calibrates a small model that asks for data the question already gives
+    ("Doses por sexo em Minas Gerais em abril de 2026" -> "de qual ano?"). The
+    limits keep it from widening anything:
+
+    * only empty fields are filled; a value the model chose is never replaced;
+    * a value is taken only when the question names exactly one candidate;
+    * a clarification is released only when everything it asked for is a
+      period or a UF, the question carries no relative period, and the result
+      has a year and passes the two-way coverage check; otherwise the model's
+      own question stands.
+    """
+    if plan.operation not in ("count", "group") or plan.day is not None:
+        return plan
+    asked = [_normalize(item).strip() for item in plan.missing]
+    clarifying = plan.status == "needs_clarification"
+    if clarifying and (not asked or not all(_SLOT_LABELS.fullmatch(item) for item in asked)):
+        return plan
+    normalized = _normalize(question)
+    if _RELATIVE_PERIOD.search(normalized):
+        return plan
+    payload = plan.model_dump()
+    if plan.year is None:
+        periods = _explicit_periods(question)
+        years = {int(value) for value in _YEAR.findall(normalized)}
+        if len(periods) == 1 and plan.month in (None, next(iter(periods))[1]):
+            payload["year"], payload["month"] = next(iter(periods))
+        elif (plan.month is None and not periods and len(years) == 1
+              and not re.search(rf"\b(?:{_MONTH_NAME})\b", normalized)):
+            payload["year"] = next(iter(years))
+    if plan.uf is None and plan.group_by != "uf":
+        states = _mentioned_states(question, normalized)
+        if len(states) == 1:
+            payload["uf"] = next(iter(states))
+    if clarifying:
+        payload.update(status="ready", missing=[], clarification_question=None)
+    try:
+        candidate = QueryPlan.model_validate(payload)
+    except ValueError:
+        return plan
+    if clarifying:
+        unsupported, issues = semantic_issues(question, candidate)
+        if unsupported or issues or candidate.year is None:
+            return plan
+    return candidate
 
 
 def uncovered_constraints(question: str, plan: QueryPlan) -> list[str]:

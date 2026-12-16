@@ -7,7 +7,7 @@ import re
 
 from .ollama import OllamaClient
 from .schemas import QueryPlan
-from .planner_coverage import require_covered_plan
+from .planner_coverage import fill_explicit_slots, require_covered_plan
 from .geography import resolve_plan_geography
 from .semantic_normalizer import normalize_plan
 
@@ -156,6 +156,14 @@ def planner_output_schema() -> dict:
             result["enum"] = [result.pop("const")]
         return result
     schema = inline(original)
+    # Closed vocabularies: the decoder can only emit a valid state code or a
+    # grouping the executor implements ("Paraná" would be refused as a whole plan).
+    from .duckdb_executor import GROUP
+    from .schemas import VALID_UFS
+    for name, values in (("uf", sorted(VALID_UFS)), ("group_by", sorted(GROUP))):
+        for option in schema["properties"][name]["anyOf"]:
+            if option.get("type") == "string":
+                option["enum"] = values
     for name, lower, upper in (
         ("start_year", 2020, 2100), ("end_year", 2020, 2100),
         ("start_month", 1, 12), ("end_month", 1, 12),
@@ -230,6 +238,22 @@ def guard_explicit_geography(question: str, plan: QueryPlan) -> QueryPlan:
     return QueryPlan.model_validate(payload)
 
 
+def _state_name_to_code(payload: dict) -> dict:
+    """Map an exact official state name to its code; anything else stays as sent.
+
+    Only a full-name match is rewritten, so the result is the same state the
+    model wrote; the coverage check still compares it with the question.
+    """
+    from .deterministic_planner import UF_ALIASES, _normalize
+    from .schemas import VALID_UFS
+    uf = payload.get("uf")
+    if isinstance(uf, str) and uf.upper() not in VALID_UFS:
+        code = UF_ALIASES.get(_normalize(uf).strip())
+        if code and code in VALID_UFS:
+            payload = {**payload, "uf": code}
+    return payload
+
+
 class OllamaAnalyst:
     def __init__(self, *, model: str | None = None, client: OllamaClient | None = None):
         self.model = model or os.getenv("OLLAMA_CHAT_MODEL", "qwen3:4b-instruct-2507-q4_K_M")
@@ -255,6 +279,7 @@ class OllamaAnalyst:
                 plan = normalize_plan(q, plan)
                 plan = resolve_plan_geography(plan)
                 plan = guard_explicit_geography(q, plan)
+                plan = fill_explicit_slots(q, plan)
                 plan = require_covered_plan(q, plan)
                 self.last_planner_source = "ollama"
                 return plan
@@ -273,6 +298,9 @@ class OllamaAnalyst:
                 max_tokens=PLANNER_MAX_OUTPUT_TOKENS)
             if len(output.encode("utf-8")) > PLANNER_MAX_RESPONSE_BYTES:
                 raise PlannerResponseError()
-            return QueryPlan.model_validate_json(output)
+            payload = json.loads(output)
+            if isinstance(payload, dict):
+                payload = _state_name_to_code(payload)
+            return QueryPlan.model_validate(payload)
         except (ValueError, KeyError, TypeError):
             raise PlannerResponseError() from None
