@@ -6,6 +6,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# A imagem oficial fixada por digest pode atrasar correções do Debian já publicadas
+# (o Trivy do CI barra HIGH/CRITICAL com correção disponível). Os pacotes vêm do
+# repositório Debian, com assinatura conferida pelo apt.
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
+
 # Exatamente o conjunto travado, conferido por hash: sem resolução livre no build.
 COPY requirements-lock.txt ./requirements-lock.txt
 RUN python -m pip install --no-cache-dir --require-hashes -r requirements-lock.txt \
