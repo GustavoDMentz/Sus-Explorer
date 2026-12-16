@@ -41,7 +41,7 @@ class OllamaClient:
         if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password or parsed.path not in ("", "/"):
             raise ValueError("OLLAMA_BASE_URL inválida")
         trusted_compose_peer = (
-            parsed.hostname == "ollama"
+            parsed.hostname in {"ollama", "model-gateway"}
             and os.getenv("OLLAMA_TRUSTED_INTERNAL_NETWORK") == "1"
         )
         if not _is_loopback_host(parsed.hostname) and not trusted_compose_peer:
@@ -96,10 +96,6 @@ class OllamaClient:
         )
         if not 32 <= max_tokens <= 4096:
             raise ValueError("OLLAMA_MAX_OUTPUT_TOKENS fora do intervalo")
-        # Optional pin: the model server is unauthenticated, a tag can be replaced.
-        pinned = os.getenv("OLLAMA_CHAT_MODEL_DIGEST", "").strip().removeprefix("sha256:")
-        if pinned and self.model_digest(model).removeprefix("sha256:") != pinned:
-            raise OllamaError("O digest do modelo difere do configurado; inferência recusada")
         payload = {"model": model, "messages": messages, "stream": False,
                    "keep_alive": os.getenv("OLLAMA_KEEP_ALIVE", "0"),
                    "options": {"temperature": temperature,

@@ -72,6 +72,7 @@ def _connect(paths: list[str]):
         for setting in ('autoinstall_known_extensions', 'autoload_known_extensions',
                         'allow_community_extensions'):
             connection.execute(f'SET {setting} = false')
+        connection.execute('SET max_temp_directory_size = ?', [os.getenv('DUCKDB_MAX_TEMP_SIZE', '2GB')])
         connection.execute('SET allowed_paths = ?', [paths])
         connection.execute('SET enable_external_access = false')
         connection.execute('SET lock_configuration = true')
@@ -194,84 +195,94 @@ class DuckDBQueryExecutor:
 
     def _scan(self, plan, paths, available, periods, missing, files, application, notices):
         connection = _connect(paths)
+        # Bounded duration: a scan that outlives the limit is interrupted, not left running.
+        timer = threading.Timer(float(os.getenv('DUCKDB_QUERY_TIMEOUT_SECONDS', '60')), connection.interrupt)
+        timer.daemon = True
+        timer.start()
         try:
-            connection.read_parquet(paths).create_view('records')
-            predicates, values = [], []
-            for expression, value in (
-                ('co_municipio_estabelecimento = ?', plan.municipality_code),
-                ('upper(no_municipio_estabelecimento) = ?', plan.municipality_name.upper() if plan.municipality_name else None),
-                ('co_vacina = ?', plan.vaccine_code),
-                ('coalesce(tp_sexo_paciente,co_sexo) = ?', plan.sex),
-                ('try_cast(nu_idade_paciente AS INTEGER) >= ?', plan.age_min),
-                ('try_cast(nu_idade_paciente AS INTEGER) <= ?', plan.age_max),
-            ):
-                if value is not None:
-                    predicates.append(expression); values.append(value)
-            if plan.vaccine_text:
-                predicates.append('(upper(coalesce(ds_vacina, sg_imunobiologico, ds_nome, \'\')) LIKE ? OR co_vacina IN (SELECT unnest(?)))')
-                values.extend(['%' + plan.vaccine_text.upper() + '%', _vaccine_codes(plan.vaccine_text, notices)])
-            if application:
-                start = min(periods)
-                end = max(periods)
-                predicates.append('try_cast(dt_vacina AS DATE) >= ? AND try_cast(dt_vacina AS DATE) < ?')
-                values.extend([f'{start[0]:04d}-{start[1]:02d}-01',
-                               f'{end[0] + (end[1] == 12):04d}-{end[1] % 12 + 1:02d}-01'])
-            where = ' WHERE ' + ' AND '.join(predicates) if predicates else ''
-            if plan.operation == 'count':
-                count, key = connection.execute('SELECT count(*), coalesce(sum(cell_key), 0) FROM records' + where, values).fetchone()
-                data = {'doses': count, '_cell_key': key}
-                if application and data['doses'] == 0 and len(missing) == len(files):
-                    raise FileNotFoundError('Não há dados publicados suficientes para confirmar zero aplicações neste período')
-            elif plan.operation == 'group':
-                expression = GROUP.get(plan.group_by)
-                if expression is None: raise ValueError('group_by inválido')
-                total, total_key = connection.execute('SELECT count(*), coalesce(sum(cell_key), 0) FROM records' + where, values).fetchone()
-                grouped = connection.execute(f'SELECT {expression} AS value, count(*) AS n, coalesce(sum(cell_key), 0) FROM records{where} GROUP BY 1 ORDER BY n DESC, value NULLS LAST LIMIT ?', [*values, min(plan.top_n, 100)]).fetchall()
-                keys = {value: key for value, _, key in grouped}
-                grouped = [(value, count) for value, count, _ in grouped]
-                rows = [{'value': value, 'count': count} for value, count in grouped]
-                if plan.group_by == 'vaccine':
-                    concepts = {value: _concept(value, notices) for value, _ in grouped}
-                    rows = [{'code': value, 'count': count,
-                             'display': concepts[value].get('official_display'),
-                             'official_display': concepts[value].get('official_display'),
-                             'definition': concepts[value].get('definition'),
-                             'definition_source': concepts[value].get('definition_source'),
-                             'terminology_conflict': bool(concepts[value].get('conflict')),
-                             'source_displays': [], 'source_display_variants': 0} for value, count in grouped]
-                for row, (value, _) in zip(rows, grouped):
-                    row['_cell_key'] = keys[value]
-                data = {'group_by': plan.group_by, 'rows': rows, 'total_after_filters': total,
-                        '_total_cell_key': total_key}
-            elif plan.operation == 'timeseries':
-                if application:
-                    base_predicates = predicates[:-1]
-                    base_values = values[:-2]
-                    base_where = ' WHERE ' + ' AND '.join(base_predicates +
-                        ['try_cast(dt_vacina AS DATE) >= ? AND try_cast(dt_vacina AS DATE) < ?'])
-                    data = {'rows': []}
-                    for year, month in periods:
-                        next_year, next_month = year + (month == 12), month % 12 + 1
-                        count, key = connection.execute('SELECT count(*), coalesce(sum(cell_key), 0) FROM records' + base_where,
-                            [*base_values, f'{year:04d}-{month:02d}-01',
-                             f'{next_year:04d}-{next_month:02d}-01']).fetchone()
-                        has_publication = any(y == year and m == month for y, m, _ in available)
-                        data['rows'].append({'period': f'{year}-{month:02d}', '_cell_key': key,
-                                             'doses': count if count or has_publication else None})
-                else:
-                    data = {'rows': []}
-                    for year, month in periods:
-                        month_paths = [str(path) for y, m, path in available if (y, m) == (year, month)]
-                        if month_paths:
-                            count, key = connection.execute(
-                                'SELECT count(*), coalesce(sum(cell_key), 0) FROM read_parquet(?)' + where, [month_paths, *values]).fetchone()
-                            data['rows'].append({'period': f'{year}-{month:02d}', 'doses': count, '_cell_key': key})
-            else:
-                row = connection.execute('''SELECT count(*), quantile_cont(days,0.5), quantile_cont(days,0.9), quantile_cont(days,0.95), coalesce(sum(cell_key), 0)
-                    FROM (SELECT date_diff('second', try_cast(dt_vacina AS TIMESTAMP), try_cast(dt_entrada_rnds AS TIMESTAMP))/86400.0 AS days, cell_key
-                    FROM records''' + where + ''') WHERE days >= 0''', values).fetchone()
-                data = dict(zip(('n_valid','median_days','p90_days','p95_days'), (row[0], *(round(v,3) if v is not None else None for v in row[1:4]))))
-                data['_cell_key'] = row[4]
+            return self._run(connection, plan, paths, available, periods, missing, files, application, notices)
+        except duckdb.InterruptException:
+            raise TimeoutError('Consulta excedeu o tempo máximo') from None
         finally:
+            timer.cancel()
             connection.close()
+
+    def _run(self, connection, plan, paths, available, periods, missing, files, application, notices):
+        connection.read_parquet(paths).create_view('records')
+        predicates, values = [], []
+        for expression, value in (
+            ('co_municipio_estabelecimento = ?', plan.municipality_code),
+            ('upper(no_municipio_estabelecimento) = ?', plan.municipality_name.upper() if plan.municipality_name else None),
+            ('co_vacina = ?', plan.vaccine_code),
+            ('coalesce(tp_sexo_paciente,co_sexo) = ?', plan.sex),
+            ('try_cast(nu_idade_paciente AS INTEGER) >= ?', plan.age_min),
+            ('try_cast(nu_idade_paciente AS INTEGER) <= ?', plan.age_max),
+        ):
+            if value is not None:
+                predicates.append(expression); values.append(value)
+        if plan.vaccine_text:
+            predicates.append('(upper(coalesce(ds_vacina, sg_imunobiologico, ds_nome, \'\')) LIKE ? OR co_vacina IN (SELECT unnest(?)))')
+            values.extend(['%' + plan.vaccine_text.upper() + '%', _vaccine_codes(plan.vaccine_text, notices)])
+        if application:
+            start = min(periods)
+            end = max(periods)
+            predicates.append('try_cast(dt_vacina AS DATE) >= ? AND try_cast(dt_vacina AS DATE) < ?')
+            values.extend([f'{start[0]:04d}-{start[1]:02d}-01',
+                           f'{end[0] + (end[1] == 12):04d}-{end[1] % 12 + 1:02d}-01'])
+        where = ' WHERE ' + ' AND '.join(predicates) if predicates else ''
+        if plan.operation == 'count':
+            count, key = connection.execute('SELECT count(*), coalesce(sum(cell_key), 0) FROM records' + where, values).fetchone()
+            data = {'doses': count, '_cell_key': key}
+            if application and data['doses'] == 0 and len(missing) == len(files):
+                raise FileNotFoundError('Não há dados publicados suficientes para confirmar zero aplicações neste período')
+        elif plan.operation == 'group':
+            expression = GROUP.get(plan.group_by)
+            if expression is None: raise ValueError('group_by inválido')
+            total, total_key = connection.execute('SELECT count(*), coalesce(sum(cell_key), 0) FROM records' + where, values).fetchone()
+            grouped = connection.execute(f'SELECT {expression} AS value, count(*) AS n, coalesce(sum(cell_key), 0) FROM records{where} GROUP BY 1 ORDER BY n DESC, value NULLS LAST LIMIT ?', [*values, min(plan.top_n, 100)]).fetchall()
+            keys = {value: key for value, _, key in grouped}
+            grouped = [(value, count) for value, count, _ in grouped]
+            rows = [{'value': value, 'count': count} for value, count in grouped]
+            if plan.group_by == 'vaccine':
+                concepts = {value: _concept(value, notices) for value, _ in grouped}
+                rows = [{'code': value, 'count': count,
+                         'display': concepts[value].get('official_display'),
+                         'official_display': concepts[value].get('official_display'),
+                         'definition': concepts[value].get('definition'),
+                         'definition_source': concepts[value].get('definition_source'),
+                         'terminology_conflict': bool(concepts[value].get('conflict')),
+                         'source_displays': [], 'source_display_variants': 0} for value, count in grouped]
+            for row, (value, _) in zip(rows, grouped):
+                row['_cell_key'] = keys[value]
+            data = {'group_by': plan.group_by, 'rows': rows, 'total_after_filters': total,
+                    '_total_cell_key': total_key}
+        elif plan.operation == 'timeseries':
+            if application:
+                base_predicates = predicates[:-1]
+                base_values = values[:-2]
+                base_where = ' WHERE ' + ' AND '.join(base_predicates +
+                    ['try_cast(dt_vacina AS DATE) >= ? AND try_cast(dt_vacina AS DATE) < ?'])
+                data = {'rows': []}
+                for year, month in periods:
+                    next_year, next_month = year + (month == 12), month % 12 + 1
+                    count, key = connection.execute('SELECT count(*), coalesce(sum(cell_key), 0) FROM records' + base_where,
+                        [*base_values, f'{year:04d}-{month:02d}-01',
+                         f'{next_year:04d}-{next_month:02d}-01']).fetchone()
+                    has_publication = any(y == year and m == month for y, m, _ in available)
+                    data['rows'].append({'period': f'{year}-{month:02d}', '_cell_key': key,
+                                         'doses': count if count or has_publication else None})
+            else:
+                data = {'rows': []}
+                for year, month in periods:
+                    month_paths = [str(path) for y, m, path in available if (y, m) == (year, month)]
+                    if month_paths:
+                        count, key = connection.execute(
+                            'SELECT count(*), coalesce(sum(cell_key), 0) FROM read_parquet(?)' + where, [month_paths, *values]).fetchone()
+                        data['rows'].append({'period': f'{year}-{month:02d}', 'doses': count, '_cell_key': key})
+        else:
+            row = connection.execute('''SELECT count(*), quantile_cont(days,0.5), quantile_cont(days,0.9), quantile_cont(days,0.95), coalesce(sum(cell_key), 0)
+                FROM (SELECT date_diff('second', try_cast(dt_vacina AS TIMESTAMP), try_cast(dt_entrada_rnds AS TIMESTAMP))/86400.0 AS days, cell_key
+                FROM records''' + where + ''') WHERE days >= 0''', values).fetchone()
+            data = dict(zip(('n_valid','median_days','p90_days','p95_days'), (row[0], *(round(v,3) if v is not None else None for v in row[1:4]))))
+            data['_cell_key'] = row[4]
         return data

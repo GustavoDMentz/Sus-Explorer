@@ -17,3 +17,4 @@ psycopg-binary==3.3.9
 pytest==9.2.0
 cryptography==50.0.2
 beautifulsoup4==4.15.0
+pyyaml==6.0.5

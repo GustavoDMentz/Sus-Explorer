@@ -1,0 +1,10 @@
+# Diagnóstico no host: publica PostgreSQL e Ollama somente em 127.0.0.1.
+#   docker compose -f compose.yaml -f compose.dev.yaml up -d
+services:
+  postgres:
+    networks: [db, edge]
+    ports:
+      - "127.0.0.1:5432:5432"
+  ollama:
+    ports:
+      - "127.0.0.1:11434:11434"

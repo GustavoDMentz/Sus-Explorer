@@ -1,0 +1,3 @@
+# Sem usuários: o modo network recusa servir até você apontar SUS_AUTH_USERS_FILE
+# para um arquivo próprio (fora do Git) com linhas usuario:papel:hash.
+# Gere o hash com:  python -m sus_explorer.auth hash-password

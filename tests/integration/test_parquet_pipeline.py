@@ -27,6 +27,9 @@ def test_one_pass_publish_reuse_and_failed_replacement(tmp_path, monkeypatch, wo
     schema = "parquet_test_" + uuid4().hex
     monkeypatch.setenv("PARQUET_DATA_DIR", str(tmp_path / "parquet"))
     monkeypatch.setenv("ETL_TRANSFORM_WORKERS", str(workers))
+    # Neutral cell keys (80: sums 80 and 160 give zero noise) so counts stay exact here;
+    # the perturbation itself is covered by tests/unit/test_disclosure_attacks.py.
+    monkeypatch.setattr("sus_explorer.data.parquet_store.secrets.randbelow", lambda _n: 80)
     monkeypatch.setenv("DUCKDB_TEMP_DIRECTORY", str(tmp_path / "duckdb-tmp"))
     (tmp_path / "duckdb-tmp").mkdir()
     source = tmp_path / "official.csv"

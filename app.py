@@ -18,10 +18,13 @@ from sus_explorer.data.csv_source import UFS
 from sus_explorer.data.persistence.database import connect_reader
 from sus_explorer.text_safety import strip_remote_images
 from sus_explorer.rate_limit import allow_query
+from sus_explorer.streamlit_auth import logout_button, require_access
 
 st.set_page_config(page_title='SUS Explorer', page_icon='◈', layout='wide',
                    initial_sidebar_state='expanded')
 install_app_shell()
+ACCESS = require_access()  # nothing below runs, and no data is read, without access
+logout_button()
 
 
 def get_explorer():
@@ -72,7 +75,7 @@ def begin_query():
         st.session_state.pop('pending_query', None)
         return
 
-    if not allow_query():
+    if not allow_query(ACCESS['user']):
         st.session_state['query_state'] = 'initial'
         st.session_state['query_input_message'] = 'Muitas consultas em pouco tempo. Aguarde um minuto.'
         st.session_state.pop('pending_query', None)
@@ -371,7 +374,9 @@ if active_section == 'Disponibilidade':
         except Exception:
             st.session_state.pop('catalog_result', None)
             st.error('Não foi possível consultar a disponibilidade local agora. Tente novamente.')
-    if refresh_remote.button('Atualizar fonte oficial', key='catalog_refresh_remote'):
+    if ACCESS['role'] != 'admin':
+        refresh_remote.caption('Atualizar a fonte oficial exige perfil de administrador.')
+    elif refresh_remote.button('Atualizar fonte oficial', key='catalog_refresh_remote'):
         try:
             from sus_explorer.availability import refresh_official_catalogue
             with st.spinner('Consultando metadados publicados na fonte oficial…'):
