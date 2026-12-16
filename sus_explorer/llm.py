@@ -3,13 +3,11 @@ from __future__ import annotations
 import json
 import os
 import re
-from typing import Any
 
 
 from .ollama import OllamaClient
-from .operational_logging import redact
 from .schemas import QueryPlan
-from .planner_coverage import require_covered_plan
+from .planner_coverage import fill_explicit_slots, require_covered_plan
 from .geography import resolve_plan_geography
 from .semantic_normalizer import normalize_plan
 
@@ -137,46 +135,6 @@ Exemplo temporal completo:
 """
 
 
-ANSWER = """
-Responda diretamente em português brasileiro natural, usando SOMENTE o resultado calculado.
-Adapte a extensão à pergunta: uma contagem simples cabe em uma frase; comparações
-podem usar uma tabela Markdown curta. Destaque resultados relevantes em negrito.
-Apresente período e local em linguagem natural, sem repetir o mesmo número.
-Formate números conforme o português brasileiro (milhares com ponto e decimais
-com vírgula). Escreva parágrafos curtos e use listas apenas quando ajudarem.
-
-Regras:
-- não invente números, causalidade, cobertura vacinal ou conclusões clínicas;
-- diga "doses/registros", não "pessoas", salvo se houver contagem explícita;
-- registros ou doses aplicadas não são pessoas vacinadas;
-- microdados não foram enviados ao modelo;
-- para imunobiológicos, preserve a sigla oficial;
-- quando "definition" estiver preenchida, apresente-a junto à sigla;
-- formato preferido: "INF3 — Vacina influenza trivalente";
-- nunca expanda uma sigla por memória própria;
-- se terminology_conflict=true, não use a definição conflitante;
-- não acrescente contexto epidemiológico que não esteja presente no resultado;
-- não estime nem complete valores ausentes.
-
-RESULTADOS TEMPORAIS:
-- As classificações técnicas do resultado são metadados internos; não as mencione
-  na resposta nem crie badges ou legendas para elas.
-- Nunca recalcule, corrija ou substitua números do backend. Preserve null e suas razões.
-- delta_1 positiva: volume mensal aumentou; negativa: volume mensal diminuiu.
-- delta_2 positiva: variação mensal aumentando; negativa: variação mensal diminuindo.
-  Uma segunda diferença negativa NÃO implica necessariamente queda nas doses:
-  pode haver crescimento positivo, porém desacelerando.
-- yoy_delta compara doses com o mesmo mês do ano anterior; yoy_pct tem unidade %.
-- YoY não é uma derivada mensal e não confirma nem elimina sazonalidade. Não recalcule números.
-- delta_3 descreve mudança na segunda diferença, não inflexão confirmada.
-- Use interpretation como descrição local daquele mês/janela. Não conclua tendência
-  global apenas com um sinal isolado. Respeite ordem, fórmula, unidade e intervalo.
-- Não afirme causalidade, anomalia estatística, significância epidemiológica ou
-  ponto de inflexão confirmado apenas por diferenças finitas.
-- Não suavize nem atravesse lacunas; valores indisponíveis não são zero.
-"""
-
-
 PLANNER_MAX_OUTPUT_TOKENS = 512
 PLANNER_MAX_RESPONSE_BYTES = 16384
 
@@ -198,6 +156,14 @@ def planner_output_schema() -> dict:
             result["enum"] = [result.pop("const")]
         return result
     schema = inline(original)
+    # Closed vocabularies: the decoder can only emit a valid state code or a
+    # grouping the executor implements ("Paraná" would be refused as a whole plan).
+    from .duckdb_executor import GROUP
+    from .schemas import VALID_UFS
+    for name, values in (("uf", sorted(VALID_UFS)), ("group_by", sorted(GROUP))):
+        for option in schema["properties"][name]["anyOf"]:
+            if option.get("type") == "string":
+                option["enum"] = values
     for name, lower, upper in (
         ("start_year", 2020, 2100), ("end_year", 2020, 2100),
         ("start_month", 1, 12), ("end_month", 1, 12),
@@ -272,6 +238,29 @@ def guard_explicit_geography(question: str, plan: QueryPlan) -> QueryPlan:
     return QueryPlan.model_validate(payload)
 
 
+def _drop_null_defaults(payload: dict) -> dict:
+    """An explicit null in a field that has a default means "not given" ("top_n": null)."""
+    fields = QueryPlan.model_fields
+    return {key: value for key, value in payload.items()
+            if not (value is None and key in fields and fields[key].default is not None)}
+
+
+def _state_name_to_code(payload: dict) -> dict:
+    """Map an exact official state name to its code; anything else stays as sent.
+
+    Only a full-name match is rewritten, so the result is the same state the
+    model wrote; the coverage check still compares it with the question.
+    """
+    from .deterministic_planner import UF_ALIASES, _normalize
+    from .schemas import VALID_UFS
+    uf = payload.get("uf")
+    if isinstance(uf, str) and uf.upper() not in VALID_UFS:
+        code = UF_ALIASES.get(_normalize(uf).strip())
+        if code and code in VALID_UFS:
+            payload = {**payload, "uf": code}
+    return payload
+
+
 class OllamaAnalyst:
     def __init__(self, *, model: str | None = None, client: OllamaClient | None = None):
         self.model = model or os.getenv("OLLAMA_CHAT_MODEL", "qwen3:4b-instruct-2507-q4_K_M")
@@ -297,6 +286,7 @@ class OllamaAnalyst:
                 plan = normalize_plan(q, plan)
                 plan = resolve_plan_geography(plan)
                 plan = guard_explicit_geography(q, plan)
+                plan = fill_explicit_slots(q, plan)
                 plan = require_covered_plan(q, plan)
                 self.last_planner_source = "ollama"
                 return plan
@@ -315,32 +305,9 @@ class OllamaAnalyst:
                 max_tokens=PLANNER_MAX_OUTPUT_TOKENS)
             if len(output.encode("utf-8")) > PLANNER_MAX_RESPONSE_BYTES:
                 raise PlannerResponseError()
-            return QueryPlan.model_validate_json(output)
+            payload = json.loads(output)
+            if isinstance(payload, dict):
+                payload = _state_name_to_code(_drop_null_defaults(payload))
+            return QueryPlan.model_validate(payload)
         except (ValueError, KeyError, TypeError):
             raise PlannerResponseError() from None
-
-    def answer(
-        self,
-        q: str,
-        p: QueryPlan,
-        res: Any,
-    ) -> str:
-        if p.operation == "temporal":
-            from .analytics.temporal_query import temporal_answer_payload
-
-            # The public aggregate result carries the full intent/provenance.
-            # Free user text and arbitrary metadata are not needed by the explainer.
-            payload = temporal_answer_payload(p, res)
-        else:
-            # Same hygiene as the temporal path: credentials, CPF/CNS and sensitive
-            # keys never reach the explainer, even when the question carries them.
-            payload = redact({
-                "question": q,
-                "plan": p.model_dump(),
-                "result": res.model_dump(),
-            })
-
-        return self.client.chat(
-            [{"role": "system", "content": ANSWER},
-             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
-            model=self.model, temperature=0.1, max_tokens=512)

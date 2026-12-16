@@ -1,17 +1,25 @@
 """Direct ZIP-to-Parquet SI-PNI persistence; PostgreSQL receives metadata only."""
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import uuid
+import re
+import secrets
+from functools import lru_cache
 from pathlib import Path, PureWindowsPath
 
 import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from .csv_source import hash_file
 from .persistence.immunization_transform import project
 from .persistence.payload_policy import allowed_columns
+
+
+_HEX64 = re.compile(r"[0-9a-f]{64}")
 
 
 def root(*, create: bool = True) -> Path:
@@ -50,20 +58,43 @@ def published_path(metadata: dict) -> Path | None:
     expected_bytes = metadata.get("parquet_bytes")
     if isinstance(expected_bytes, int) and candidate.stat().st_size != expected_bytes:
         return None
+    # Fail closed: a publication without its own digest has no proof of integrity.
+    # A digest computed now would only describe the file as it is now.
+    expected_sha256 = metadata.get("parquet_sha256")
+    if not (isinstance(expected_sha256, str) and _HEX64.fullmatch(expected_sha256)):
+        return None
+    if _digest(str(candidate), *stat_signature(candidate)) != expected_sha256:
+        logging.getLogger(__name__).error("parquet_integrity_mismatch partition=%s", label)
+        return None
     return candidate
+
+
+def stat_signature(path: Path) -> tuple[int, int, int, int]:
+    """Changes whenever the file is replaced or written (ctime cannot be set back)."""
+    stat = path.stat()
+    return stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+@lru_cache(maxsize=4096)
+def _digest(path: str, _inode: int, _size: int, _mtime_ns: int, _ctime_ns: int) -> str:
+    """SHA-256 of a published file, recomputed only when its stat signature changes."""
+    return hash_file(Path(path))
 
 
 def schema() -> pa.Schema:
     # Strings preserve official codes (leading zeroes included); dates are kept
     # in ISO form and cast only by controlled DuckDB expressions.
     names = ["record_key", *sorted(allowed_columns())]
-    return pa.schema([(name, pa.string()) for name in names])
+    # cell_key: random 0..255 per record, drawn once at publication. Counts are perturbed
+    # by a function of the sum of the keys of the records counted (see disclosure).
+    return pa.schema([(name, pa.string()) for name in names] + [("cell_key", pa.uint8())])
 
 
 def normalized(row: dict, uf: str) -> dict:
     key, payload, _projection = project(row, uf, csv_source=True)
     values = {name: None for name in SCHEMA.names}
     values["record_key"] = key
+    values["cell_key"] = secrets.randbelow(256)
     for name, value in payload.items():
         values[name] = None if value is None else str(value)
     return values
@@ -76,7 +107,7 @@ class PartitionWriter:
     def __init__(self, year: int, month: int, uf: str):
         self.year, self.month, self.uf = year, month, uf
         self.work = root() / ".work" / str(uuid.uuid4())
-        self.work.mkdir(parents=True)
+        self.work.mkdir(parents=True, mode=0o700)
         self.raw = self.work / "raw.parquet"
         self.writer = pq.ParquetWriter(self.raw, SCHEMA, compression="zstd")
         self.final = root(create=False) / f"ano={year:04d}" / f"mes={month:02d}" / f"uf={uf}" / f"{uuid.uuid4()}.parquet"
@@ -113,10 +144,12 @@ class PartitionWriter:
         self.final.parent.mkdir(parents=True, exist_ok=True)
         os.replace(temporary, self.final)
         size = self.final.stat().st_size
+        digest = hash_file(self.final)
         shutil.rmtree(self.work, ignore_errors=True)
         return {"source_rows": self.source_rows, "parquet_rows": int(rows),
                 "duplicates_removed": self.source_rows - int(rows),
-                "parquet_path": str(self.final), "parquet_bytes": size}
+                "parquet_path": str(self.final), "parquet_bytes": size,
+                "parquet_sha256": digest}
 
     def abort(self) -> None:
         try:

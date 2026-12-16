@@ -21,7 +21,7 @@ def response():
             'source_provenance':{'elapsed_seconds':139.491,'parquet_fragments':207}},'warnings':[]}}
 
 
-def test_form_only_runs_on_submit_and_preserves_result_across_reruns(monkeypatch):
+def test_chat_only_runs_on_submit_and_preserves_result_across_reruns(monkeypatch):
     import sus_explorer.service
     service = Mock()
     service.ask.return_value = response()
@@ -31,10 +31,7 @@ def test_form_only_runs_on_submit_and_preserves_result_across_reruns(monkeypatch
     at.run()
     assert not at.exception
     service.ask.assert_not_called()
-    at.text_area[0].set_value('Variação mensal no RS de janeiro a março de 2026?').run()
-    service.ask.assert_not_called()
-    at.text_area[0].set_value('Variação mensal no RS de janeiro a março de 2026?')
-    at.button[0].click().run()
+    at.chat_input[0].set_value('Variação mensal no RS de janeiro a março de 2026?').run()
     assert not at.exception
     assert len(at.dataframe) == 1
     assert len(at.get('vega_lite_chart')) == 2
@@ -115,8 +112,7 @@ def test_service_configuration_failure_is_visible_without_stale_result(monkeypat
     st.cache_resource.clear()
     try:
         at = AppTest.from_file(APP).run()
-        at.text_area[0].set_value('Quantas doses no RS em maio de 2026?')
-        at.button[0].click().run()
+        at.chat_input[0].set_value('Quantas doses no RS em maio de 2026?').run()
         assert not at.exception
         assert at.error[0].value == 'Não foi possível concluir a consulta. Tente novamente.'
         assert 'query_result' not in at.session_state
@@ -133,11 +129,12 @@ def test_source_tab_uses_analytical_executor_even_when_history_is_saved():
                                   'partitions': ['ano=2026/mes=05/uf=RS']}},
         'answer': 'Quatro doses.', 'history_status': 'saved',
     }
+    at.session_state['active_section'] = 'Fontes e diagnóstico'
     at.run()
     assert not at.exception
     text = ' '.join(item.value for item in at.markdown)
     assert 'PostgreSQL' not in text
-    assert 'Registros oficiais SI-PNI' in text
+    assert 'Registros SI-PNI importados pelo operador' in text
     assert 'consulta foi registrada no histórico analítico' in ' '.join(
         item.value for item in at.caption
     )
@@ -172,8 +169,7 @@ def test_empty_submission_is_rejected_without_calling_service(monkeypatch):
     at = AppTest.from_file(APP)
     at.session_state['local_explorer'] = service
     at.run()
-    at.text_area[0].set_value('   ')
-    at.button[0].click().run()
+    at.chat_input[0].set_value('   ').run()
     assert not at.exception
     assert any('Digite uma pergunta' in item.value for item in at.warning)
     service.ask.assert_not_called()
@@ -206,6 +202,7 @@ def test_session_history_can_restore_result():
         'question': 'Quantas doses?', 'query_id': 'q-1',
         'operation': 'count', 'result': saved,
     }]
+    at.session_state['active_section'] = 'Histórico'
     at.run()
     restore = next(button for button in at.button if button.key == 'open_session_query_0')
     restore.click().run()

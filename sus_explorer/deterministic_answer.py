@@ -6,18 +6,19 @@ slow or unavailable.
 """
 from __future__ import annotations
 
-from .answer_format import count_answer, group_answer
+from .answer_format import count_answer, group_answer, scope_sentence
 
 
 def render(plan, result) -> str:
     data = result.data
     if plan.operation == "count":
-        return count_answer(plan, data)
+        return count_answer(plan, data, result.provenance)
     if plan.operation == "group":
-        return group_answer(plan, data)
+        return group_answer(plan, data, result.provenance)
     if plan.operation in ("timeseries", "temporal"):
-        basis = "data de aplicação" if plan.date_basis == "application" else "competência de publicação"
-        return f"A série mensal está apresentada abaixo, com os valores por {basis}."
-    if plan.operation == "latency":
-        return "A latência foi calculada sobre os registros válidos da consulta."
-    return "A consulta foi concluída com dados agregados verificáveis."
+        text = "A série mensal está apresentada abaixo."
+    elif plan.operation == "latency":
+        text = "A latência foi calculada sobre os registros válidos da consulta."
+    else:
+        text = "A consulta foi concluída com dados agregados verificáveis."
+    return text + "\n\n" + scope_sentence(plan, result.provenance)

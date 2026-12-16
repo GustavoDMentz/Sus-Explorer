@@ -22,7 +22,8 @@ pytestmark = pytest.mark.skipif(
     reason="Set SUS_EXPLORER_TEST_DB=1 with a disposable PostgreSQL database",
 )
 
-GROUPS = ("sus_explorer_migrator", "sus_explorer_runtime", "sus_explorer_reader", "sus_explorer_history")
+GROUPS = ("sus_explorer_migrator", "sus_explorer_runtime", "sus_explorer_reader", "sus_explorer_history",
+          "sus_explorer_indexer")
 PASSWORD = "disposable-profile-password"
 
 
@@ -36,7 +37,7 @@ def denied(connection, statement, values=()):
 def profiles(monkeypatch):
     suffix = uuid4().hex[:12]
     logins = {"migrator": f"adm_{suffix}", "ingest": f"ing_{suffix}",
-              "history": f"his_{suffix}", "reader": f"rdr_{suffix}"}
+              "history": f"his_{suffix}", "reader": f"rdr_{suffix}", "indexer": f"idx_{suffix}"}
     schema = "profiles_test_" + uuid4().hex
     database_name = os.environ["POSTGRES_DB"]
     superuser = connect()
@@ -50,13 +51,17 @@ def profiles(monkeypatch):
     attributes = {profile: ("SUPERUSER" if profile == "migrator" else "NOSUPERUSER")
                   for profile in logins}
     groups = {"migrator": "sus_explorer_migrator", "ingest": "sus_explorer_runtime",
-              "history": "sus_explorer_history", "reader": "sus_explorer_reader"}
+              "history": "sus_explorer_history", "reader": "sus_explorer_reader",
+              "indexer": "sus_explorer_indexer"}
     for profile, login in logins.items():
         superuser.execute(sql.SQL("CREATE ROLE {} LOGIN {} NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD {}").format(
             sql.Identifier(login), sql.SQL(attributes[profile]), sql.Literal(PASSWORD)))
     for profile, group in groups.items():
         superuser.execute(sql.SQL("GRANT {} TO {}").format(
             sql.Identifier(group), sql.Identifier(logins[profile])))
+        # The bootstrap script revokes CONNECT from PUBLIC: grant it, as it does.
+        superuser.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
+            sql.Identifier(database_name), sql.Identifier(logins[profile])))
     superuser.commit()
 
     def login_connection(profile):
@@ -86,7 +91,7 @@ def test_migrations_run_as_the_migrator_profile_and_leave_every_table_to_its_gro
     with login_connection("migrator") as admin:
         applied = migrate(admin, schema=schema)
         assert migrate(admin, schema=schema) == []
-    assert applied[-1] == "017_remove_raw_html.sql" and len(applied) == 17
+    assert applied[-1] == "019_audit_hardening.sql" and len(applied) == 19
     owners = {row["tablename"]: row["tableowner"] for row in superuser.execute(
         "SELECT tablename, tableowner FROM pg_tables WHERE schemaname = %s", (schema,)).fetchall()}
     owners.pop("schema_migrations", None)             # bookkeeping table, created by the runner
@@ -103,14 +108,30 @@ def test_reader_profile_is_read_only_everywhere(profiles):
     _migrated(profiles)
     _, login_connection, _, _ = profiles
     with login_connection("reader") as reader:
-        for table in ("datasus_raw_records", "immunization_records", "knowledge_documents", "knowledge_chunks"):
+        for table in ("datasus_ingestion_runs", "knowledge_documents", "knowledge_chunks"):
             assert reader.execute(f"SELECT count(*) AS n FROM {table}").fetchone()["n"] == 0
+        for table in ("datasus_raw_records", "immunization_records"):
+            denied(reader, f"SELECT count(*) FROM {table}")
         denied(reader, "INSERT INTO knowledge_documents (title, source, source_type, original_reference, "
                        "content_hash, embedding_model) VALUES ('t','s','markdown','r','" + "a" * 64 + "','m')")
         denied(reader, "INSERT INTO query_history DEFAULT VALUES")
         denied(reader, "INSERT INTO datasus_ingestion_runs DEFAULT VALUES")
         denied(reader, "DELETE FROM datasus_raw_records")
         denied(reader, "CREATE TABLE attacker_table (id integer)")
+
+
+def test_indexer_login_writes_only_the_knowledge_tables(profiles):
+    _migrated(profiles)
+    _, login_connection, _, _ = profiles
+    with login_connection("indexer") as indexer:
+        indexer.execute("""INSERT INTO knowledge_documents (title, source, source_type, original_reference,
+            content_hash, content, embedding_model) VALUES ('t', 's', 'text', 'r', %s, 'texto', 'm')""", ("a" * 64,))
+        indexer.commit()
+        assert not indexer.execute("SELECT rolsuper FROM pg_roles WHERE rolname=current_user").fetchone()["rolsuper"]
+        denied(indexer, "DELETE FROM knowledge_documents")
+        denied(indexer, "SELECT count(*) FROM datasus_raw_records")
+        denied(indexer, "SELECT count(*) FROM datasus_ingestion_runs")
+        denied(indexer, "CREATE TABLE attacker_table (id integer)")
 
 
 def test_history_login_writes_history_only(profiles):
@@ -154,7 +175,7 @@ def test_migrator_login_is_scoped_to_migration_jobs_and_owns_schema_objects(prof
 def test_connect_resolves_each_profile_to_its_login_and_only_migrator_is_superuser(profiles):
     _migrated(profiles)
     _, _, _, logins = profiles
-    for profile in ("reader", "ingest", "history", "migrator"):
+    for profile in ("reader", "ingest", "history", "indexer", "migrator"):
         with database.connect(profile) as connection:
             assert connection.execute("SELECT current_user AS u").fetchone()["u"] == logins[profile]
             is_superuser = connection.execute("SELECT rolsuper FROM pg_roles WHERE rolname=current_user").fetchone()["rolsuper"]

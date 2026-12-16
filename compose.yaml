@@ -1,14 +1,28 @@
+x-unprivileged: &unprivileged
+  # Sem root, sem capabilities e com o sistema de arquivos somente leitura.
+  user: "${APP_UID:-1000}:${APP_GID:-1000}"
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop: ["ALL"]
+  security_opt: ["no-new-privileges:true"]
+
 services:
   ollama:
     image: ollama/ollama:0.40.17@sha256:ccc42bcd3d5fcf7ab0d532b300382154e1a4da56fc666bdb313b78ebdd912754
     restart: unless-stopped
-    gpus: all
-
-    ports:
-      - "127.0.0.1:11434:11434"
+    security_opt: ["no-new-privileges:true"]
+    # GPU é opcional: some compose.gpu.yaml para usá-la.
+    # Sem porta no host: só o model-gateway fala com ele; a saída serve para baixar modelos.
 
     volumes:
       - ollama_data:/root/.ollama
+
+    networks: [inference_back, egress]
+    # Teto para o modelo carregado; sem ele, a inferência pode tomar toda a RAM do host.
+    mem_limit: ${OLLAMA_MEMORY_LIMIT:-6g}
+    cpus: ${OLLAMA_CPUS:-2}
+    pids_limit: 512
 
     environment:
       OLLAMA_NUM_PARALLEL: "1"
@@ -24,6 +38,11 @@ services:
   ollama-init:
     image: ollama/ollama:0.40.17@sha256:ccc42bcd3d5fcf7ab0d532b300382154e1a4da56fc666bdb313b78ebdd912754
     restart: "no"
+    security_opt: ["no-new-privileges:true"]
+    networks: [inference_back]
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 64
 
     depends_on:
       ollama:
@@ -47,9 +66,42 @@ services:
         echo "Todos os modelos estao disponiveis."
         ollama list
 
+  model-gateway:
+    <<: *unprivileged
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    # Única ponte entre a aplicação e o Ollama: só chat e embeddings dos modelos fixados.
+    networks: [inference_front, inference_back]
+    depends_on:
+      ollama-init:
+        condition: service_completed_successfully
+    environment:
+      HOME: /tmp
+      OLLAMA_UPSTREAM: http://ollama:11434
+      OLLAMA_CHAT_MODEL: ${OLLAMA_CHAT_MODEL:-qwen3:4b-instruct-2507-q4_K_M}
+      OLLAMA_EMBEDDING_MODEL: ${OLLAMA_EMBEDDING_MODEL:-qwen3-embedding:0.6b}
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 64
+    command: ["python", "-m", "sus_explorer.model_gateway"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:11435/api/tags', timeout=5)"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 10s
+
   postgres:
     image: pgvector/pgvector:0.8.7-pg17@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
     restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    networks: [db]
+    shm_size: 256m
+    mem_limit: ${POSTGRES_MEMORY_LIMIT:-1g}
+    cpus: ${POSTGRES_CPUS:-1}
+    pids_limit: 256
 
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-sus_explorer}
@@ -59,11 +111,10 @@ services:
       POSTGRES_MIGRATOR_PASSWORD: ${POSTGRES_MIGRATOR_PASSWORD:?Set POSTGRES_MIGRATOR_PASSWORD in .env}
       POSTGRES_INGEST_PASSWORD: ${POSTGRES_INGEST_PASSWORD:?Set POSTGRES_INGEST_PASSWORD in .env}
       POSTGRES_HISTORY_PASSWORD: ${POSTGRES_HISTORY_PASSWORD:?Set POSTGRES_HISTORY_PASSWORD in .env}
+      POSTGRES_INDEXER_PASSWORD: ${POSTGRES_INDEXER_PASSWORD:?Set POSTGRES_INDEXER_PASSWORD in .env}
       POSTGRES_READER_PASSWORD: ${POSTGRES_READER_PASSWORD:?Set POSTGRES_READER_PASSWORD in .env}
 
-    ports:
-      - "127.0.0.1:5432:5432"
-
+    # Sem porta no host; compose.dev.yaml a publica em 127.0.0.1 para diagnóstico.
     volumes:
       - postgres_data_v2:/var/lib/postgresql/data
       - ./scripts/postgres/init:/docker-entrypoint-initdb.d:ro
@@ -84,14 +135,18 @@ services:
       start_period: 30s
 
   migrate:
+    <<: *unprivileged
     build:
       context: .
       dockerfile: Dockerfile
     restart: "no"
+    networks: [db]
     depends_on:
       postgres:
         condition: service_healthy
     environment:
+      HOME: /tmp
+      SUS_LOG_DIR: /tmp/logs
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
       POSTGRES_DB: ${POSTGRES_DB:-sus_explorer}
@@ -101,27 +156,37 @@ services:
       POSTGRES_SSLMODE: disable
       POSTGRES_TRUSTED_INTERNAL_NETWORK: "1"
     command: ["python", "-m", "sus_explorer.data.persistence.migrate"]
+    mem_limit: 512m
+    cpus: 1
+    pids_limit: 64
 
   index-docs:
+    <<: *unprivileged
     build:
       context: .
       dockerfile: Dockerfile
     restart: "no"
+    networks: [db, inference_front]
+    mem_limit: 1g
+    cpus: 1
+    pids_limit: 128
     depends_on:
       migrate:
         condition: service_completed_successfully
-      ollama-init:
-        condition: service_completed_successfully
+      model-gateway:
+        condition: service_healthy
     environment:
+      HOME: /tmp
+      SUS_LOG_DIR: /tmp/logs
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
       POSTGRES_DB: ${POSTGRES_DB:-sus_explorer}
-      POSTGRES_MIGRATOR_USER: ${POSTGRES_MIGRATOR_USER:-sus_explorer_admin}
-      POSTGRES_MIGRATOR_PASSWORD: ${POSTGRES_MIGRATOR_PASSWORD:?Set POSTGRES_MIGRATOR_PASSWORD in .env}
+      POSTGRES_INDEXER_USER: ${POSTGRES_INDEXER_USER:-sus_explorer_index}
+      POSTGRES_INDEXER_PASSWORD: ${POSTGRES_INDEXER_PASSWORD:?Set POSTGRES_INDEXER_PASSWORD in .env}
       POSTGRES_SCHEMA: ${POSTGRES_SCHEMA:-sus_explorer}
       POSTGRES_SSLMODE: disable
       POSTGRES_TRUSTED_INTERNAL_NETWORK: "1"
-      OLLAMA_BASE_URL: http://ollama:11434
+      OLLAMA_BASE_URL: http://model-gateway:11435
       OLLAMA_TRUSTED_INTERNAL_NETWORK: "1"
       OLLAMA_EMBEDDING_MODEL: ${OLLAMA_EMBEDDING_MODEL:-qwen3-embedding:0.6b}
       OLLAMA_EMBED_TIMEOUT: ${OLLAMA_EMBED_TIMEOUT:-120}
@@ -134,16 +199,20 @@ services:
       - sus_explorer.data.persistence.index_knowledge
 
   ingest-csv:
+    <<: *unprivileged
     build:
       context: .
       dockerfile: Dockerfile
     profiles: ["ingest"]
+    networks: [db]
     depends_on:
       postgres:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
     environment:
+      HOME: /tmp
+      SUS_LOG_DIR: /tmp/logs
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
       POSTGRES_DB: ${POSTGRES_DB:-sus_explorer}
@@ -155,7 +224,8 @@ services:
       RAW_DATA_DIR: /data/raw
       PARQUET_DATA_DIR: /data/vacinacao
       DUCKDB_TEMP_DIRECTORY: /data/duckdb-tmp
-      DUCKDB_MEMORY_LIMIT: ${DUCKDB_MEMORY_LIMIT:-4GB}
+      # Abaixo do limite do contêiner, para o DuckDB usar disco em vez de morrer.
+      DUCKDB_MEMORY_LIMIT: ${INGEST_DUCKDB_MEMORY_LIMIT:-1GB}
       DUCKDB_THREADS: ${DUCKDB_THREADS:-2}
       ETL_TRANSFORM_WORKERS: ${ETL_TRANSFORM_WORKERS:-2}
       POSTGRES_INGEST_STATEMENT_TIMEOUT_MS: ${POSTGRES_INGEST_STATEMENT_TIMEOUT_MS:-300000}
@@ -164,25 +234,63 @@ services:
       - ${PARQUET_DATA_DIR:-./data/parquet}:/data/vacinacao
       - ${DUCKDB_TEMP_DIRECTORY:-./data/staging/duckdb-tmp}:/data/duckdb-tmp
     mem_limit: ${INGEST_MEMORY_LIMIT:-2g}
+    cpus: ${INGEST_CPUS:-2}
+    pids_limit: 256
     entrypoint: ["python", "-m", "sus_explorer.data.persistence.local_csv"]
     command: ["--help"]
+
+  purge:
+    <<: *unprivileged
+    build:
+      context: .
+      dockerfile: Dockerfile
+    profiles: ["admin"]
+    networks: [db]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      HOME: /tmp
+      SUS_LOG_DIR: /tmp/logs
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:-sus_explorer}
+      POSTGRES_MIGRATOR_USER: ${POSTGRES_MIGRATOR_USER:-sus_explorer_admin}
+      POSTGRES_MIGRATOR_PASSWORD: ${POSTGRES_MIGRATOR_PASSWORD:?Set POSTGRES_MIGRATOR_PASSWORD in .env}
+      POSTGRES_SCHEMA: ${POSTGRES_SCHEMA:-sus_explorer}
+      POSTGRES_SSLMODE: disable
+      POSTGRES_TRUSTED_INTERNAL_NETWORK: "1"
+      PARQUET_DATA_DIR: /data/vacinacao
+    volumes:
+      - ${PARQUET_DATA_DIR:-./data/parquet}:/data/vacinacao
+    entrypoint: ["python", "-m", "sus_explorer.data.persistence.purge"]
+    command: ["--help"]
+    mem_limit: 512m
+    cpus: 1
+    pids_limit: 64
+
   app:
+    <<: *unprivileged
     build:
       context: .
       dockerfile: Dockerfile
     restart: unless-stopped
+    # edge: porta publicada e saída para a atualização manual do catálogo oficial.
+    networks: [edge, db, inference_front]
     depends_on:
       postgres:
         condition: service_healthy
-      ollama:
+      model-gateway:
         condition: service_healthy
       migrate:
-        condition: service_completed_successfully
-      ollama-init:
         condition: service_completed_successfully
       index-docs:
         condition: service_completed_successfully
     environment:
+      HOME: /tmp
+      SUS_LOG_DIR: /tmp/logs
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
       POSTGRES_DB: ${POSTGRES_DB:-sus_explorer}
@@ -193,9 +301,19 @@ services:
       POSTGRES_TRUSTED_INTERNAL_NETWORK: "1"
       PARQUET_DATA_DIR: /data/vacinacao
       DUCKDB_TEMP_DIRECTORY: /data/duckdb-tmp
-      DUCKDB_MEMORY_LIMIT: ${DUCKDB_MEMORY_LIMIT:-4GB}
+      DUCKDB_MEMORY_LIMIT: ${DUCKDB_MEMORY_LIMIT:-1GB}
       DUCKDB_THREADS: ${DUCKDB_THREADS:-2}
-      OLLAMA_BASE_URL: http://ollama:11434
+      DUCKDB_MAX_CONCURRENT: ${DUCKDB_MAX_CONCURRENT:-2}
+      SUS_MAX_QUERIES_PER_MINUTE: ${SUS_MAX_QUERIES_PER_MINUTE:-20}
+      SUS_MAX_QUERIES_PER_USER_PER_MINUTE: ${SUS_MAX_QUERIES_PER_USER_PER_MINUTE:-10}
+      SUS_MAX_SESSIONS: ${SUS_MAX_SESSIONS:-20}
+      DUCKDB_QUERY_TIMEOUT_SECONDS: ${DUCKDB_QUERY_TIMEOUT_SECONDS:-60}
+      DUCKDB_MAX_TEMP_SIZE: ${DUCKDB_MAX_TEMP_SIZE:-2GB}
+      # local: só loopback, sem login. network: exige login (SUS_AUTH_USERS_FILE).
+      SUS_ACCESS_MODE: ${SUS_ACCESS_MODE:-local}
+      SUS_BIND_ADDRESS: ${SUS_BIND_ADDRESS:-127.0.0.1}
+      SUS_AUTH_USERS_FILE: /run/secrets/sus_users
+      OLLAMA_BASE_URL: http://model-gateway:11435
       OLLAMA_TRUSTED_INTERNAL_NETWORK: "1"
       OLLAMA_CHAT_MODEL: ${OLLAMA_CHAT_MODEL:-qwen3:4b-instruct-2507-q4_K_M}
       OLLAMA_EMBEDDING_MODEL: ${OLLAMA_EMBEDDING_MODEL:-qwen3-embedding:0.6b}
@@ -212,10 +330,14 @@ services:
       RAG_CHUNK_SIZE: ${RAG_CHUNK_SIZE:-700}
       RAG_CHUNK_OVERLAP: ${RAG_CHUNK_OVERLAP:-100}
       RAG_CONTEXT_CHARS: ${RAG_CONTEXT_CHARS:-3500}
+    mem_limit: ${APP_MEMORY_LIMIT:-3g}
+    cpus: ${APP_CPUS:-2}
+    pids_limit: 256
     ports:
-      - "127.0.0.1:8501:8501"
+      - "${SUS_BIND_ADDRESS:-127.0.0.1}:8501:8501"
     volumes:
       - ${PARQUET_DATA_DIR:-./data/parquet}:/data/vacinacao:ro
+      - ${SUS_AUTH_USERS_FILE:-./config/users.empty}:/run/secrets/sus_users:ro
       - ${DUCKDB_TEMP_DIRECTORY:-./data/staging/duckdb-tmp}:/data/duckdb-tmp
     command:
       - streamlit
@@ -224,6 +346,16 @@ services:
       - --server.address=0.0.0.0
       - --server.port=8501
       - --server.headless=true
+
+networks:
+  edge:
+  db:
+    internal: true
+  inference_front:
+    internal: true
+  inference_back:
+    internal: true
+  egress:
 
 volumes:
   postgres_data_v2:

@@ -1,0 +1,8 @@
+{
+  "source": "https://registry.ollama.ai (manifesto oficial; digest = SHA-256 do manifesto)",
+  "retrieved_at_utc": "2026-12-16",
+  "models": {
+    "qwen3:4b-instruct-2507-q4_K_M": "0edcdef34593eac1aa2be9c7d06c432dcf81945adca5eca2f27662c18f168ba0",
+    "qwen3-embedding:0.6b": "ac6da0dfba84a81fdbfbaf330198c33cd77c4cdfc53e8bc50eb581914a15621d"
+  }
+}

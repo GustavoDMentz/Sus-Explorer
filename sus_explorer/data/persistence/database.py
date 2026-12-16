@@ -63,8 +63,9 @@ def configured_schema() -> str:
 #   reader   -> sus_explorer_reader   (analytical queries, RAG search: read-only)
 #   ingest   -> sus_explorer_runtime  (imports: writes raw records and runs)
 #   history  -> sus_explorer_history  (opt-in query/result history: insert-only tables)
-#   migrator -> sus_explorer_migrator (migrations, purge, RAG indexing: schema owner)
-PROFILES = ("reader", "ingest", "history", "migrator")
+#   indexer  -> sus_explorer_indexer  (legal texts and vector index: writes only knowledge_*)
+#   migrator -> sus_explorer_migrator (migrations and purge: schema owner)
+PROFILES = ("reader", "ingest", "history", "indexer", "migrator")
 
 
 def _credentials(profile: str | None) -> tuple[str | None, str | None, list[str]]:
@@ -168,4 +169,5 @@ def connect(profile: str | None = None) -> psycopg.Connection:
 connect_reader = functools.partial(connect, "reader")
 connect_ingest = functools.partial(connect, "ingest")
 connect_history = functools.partial(connect, "history")
+connect_indexer = functools.partial(connect, "indexer")
 connect_migrator = functools.partial(connect, "migrator")

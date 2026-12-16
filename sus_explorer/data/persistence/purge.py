@@ -1,11 +1,16 @@
 """Administrative purge of stored source data (retention, see README.md).
 
-Two scopes, both **dry-run by default** and both written to ``datasus_purge_audit``:
+Three scopes, all **dry-run by default** and all written to ``datasus_purge_audit``:
 
-* ``partition``      removes the raw records, their revision history, observations and
-                     typed projection of ONE ``ano=AAAA/mes=MM/uf=XX`` partition. The
-                     ingestion runs are kept (they hold only hashes and counts). The app
-                     then reports the partition as unavailable until it is imported again.
+* ``partition``      removes the published Parquet files of ONE ``ano=AAAA/mes=MM/uf=XX``
+                     partition, the rejection files of that competence and any legacy
+                     raw records, revisions, observations and projection. The ingestion
+                     runs are kept (they hold only hashes and counts). The app then
+                     reports the partition as unavailable until it is imported again.
+                     The source CSV supplied by the operator is not touched.
+* ``stale_files``    removes files older than N days that no current publication uses:
+                     superseded Parquet versions, abandoned work directories and
+                     rejection files.
 * ``old_revisions``  removes archived (superseded) payload versions older than N days and
                      keeps the current version of every record.
 
@@ -21,8 +26,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import shutil
 import sys
+import time
+from pathlib import Path, PureWindowsPath
 
 from .database import connect_migrator
 from .operational_events import event
@@ -52,13 +61,57 @@ def _validate(scope, reason, partition, older_than_days):
             raise PurgeError("--partition deve ter o formato ano=AAAA/mes=MM/uf=XX")
         if older_than_days is not None:
             raise PurgeError("--older-than-days não se aplica ao escopo partition")
-    elif scope == "old_revisions":
+    elif scope in ("old_revisions", "stale_files"):
         if partition is not None:
-            raise PurgeError("--partition não se aplica ao escopo old_revisions")
+            raise PurgeError(f"--partition não se aplica ao escopo {scope}")
         if not isinstance(older_than_days, int) or isinstance(older_than_days, bool) or older_than_days < 1:
             raise PurgeError("--older-than-days deve ser um inteiro maior ou igual a 1")
     else:
         raise PurgeError("escopo inválido")
+
+
+def _data_root() -> Path:
+    value = os.getenv("PARQUET_DATA_DIR")
+    if not value:
+        raise PurgeError("PARQUET_DATA_DIR é obrigatório para remover os arquivos publicados")
+    return Path(value).resolve()
+
+
+def _partition_files(base: Path, partition: str) -> tuple[list[Path], list[Path]]:
+    period = f"{partition[4:8]}-{partition[13:15]}"  # ano=AAAA/mes=MM/uf=XX
+    published = sorted((base / partition).glob("*.parquet"))
+    rejected = sorted((base / ".rejected").glob(f"*{period}-*"))
+    return published, rejected
+
+
+def _stale_files(connection, base: Path, days: int) -> dict[str, list[Path]]:
+    running = _count(connection, "SELECT count(*) AS n FROM datasus_ingestion_runs WHERE status = 'RUNNING'")
+    if running:
+        raise PurgeError("Há uma ingestão em andamento; aguarde ou feche a execução órfã")
+    rows = connection.execute("""SELECT DISTINCT ON (metadata->>'partition')
+            metadata->>'partition' AS partition, metadata->>'parquet_path' AS path
+        FROM datasus_ingestion_runs
+        WHERE status = 'SUCCESS' AND metadata->>'storage' = 'parquet'
+        ORDER BY metadata->>'partition', id DESC""").fetchall()
+    current = {(row["partition"], PureWindowsPath(row["path"]).name) for row in rows if row["path"]}
+    cutoff = time.time() - days * 86400
+    old = lambda paths: sorted(path for path in paths if path.lstat().st_mtime < cutoff)
+    parquet = [path for path in base.glob("ano=*/mes=*/uf=*/*.parquet")
+               if (path.parent.relative_to(base).as_posix(), path.name) not in current]
+    if parquet and not current:
+        # Most likely the directory and the database do not belong together.
+        raise PurgeError("Nenhuma publicação registrada no banco; recuso apagar arquivos Parquet")
+    return {"parquet_files": old(parquet), "rejected_files": old(base.glob(".rejected/*")),
+            "work_entries": old(base.glob(".work/*"))}
+
+
+def _remove(files: dict[str, list[Path]]) -> None:
+    for paths in files.values():
+        for path in paths:
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink(missing_ok=True)
 
 
 def _count(connection, query, values=()):
@@ -87,6 +140,8 @@ def purge(connection, *, scope: str, reason: str, partition: str | None = None,
     """Plan (default) or perform a purge. Returns the counts that were or would be removed."""
     _validate(scope, reason, partition, older_than_days)
     reason = reason.strip()
+    base = None if scope == "old_revisions" else _data_root()
+    files: dict[str, list[Path]] = {}
     locks = []
     try:
         if scope == "partition":
@@ -102,8 +157,17 @@ def purge(connection, *, scope: str, reason: str, partition: str | None = None,
                 locks.append(row["source_resource_id"])
             connection.commit()
             counts = _partition_counts(connection, partition)
+            published, rejected = _partition_files(base, partition)
+            files = {"parquet_files": published, "rejected_files": rejected}
+        elif scope == "stale_files":
+            counts = {}
+            files = _stale_files(connection, base, older_than_days)
         else:
             counts = _revision_counts(connection, older_than_days)
+        counts.update({name: len(paths) for name, paths in files.items()})
+        if scope == "partition" and not any(counts.values()):
+            # Success with nothing removed would read as "the data is gone".
+            raise PurgeError("Nada encontrado para a partição; confira --partition e PARQUET_DATA_DIR")
         counts = {"dry_run": not execute, **counts}
         if not execute:
             _audit(connection, scope, partition, older_than_days, True, reason, counts)
@@ -121,7 +185,7 @@ def purge(connection, *, scope: str, reason: str, partition: str | None = None,
                     connection.execute(f"DELETE FROM datasus_raw_record_revisions WHERE raw_record_id IN ({ids})", (partition,))
                     connection.execute(f"DELETE FROM immunization_records WHERE source_record_id IN ({ids})", (partition,))
                     connection.execute(f"DELETE FROM datasus_raw_records WHERE id IN ({ids})", (partition,))
-                else:
+                elif scope == "old_revisions":
                     connection.execute("""DELETE FROM datasus_raw_record_revisions
                         WHERE superseded_at < clock_timestamp() - make_interval(days => %s)""", (older_than_days,))
                 connection.execute("ALTER TABLE datasus_raw_record_revisions ENABLE TRIGGER raw_revisions_immutable")
@@ -131,6 +195,12 @@ def purge(connection, *, scope: str, reason: str, partition: str | None = None,
             connection.rollback()
             event("purge_failed", level="ERROR", scope=scope, error_type=type(exc).__name__)
             raise PurgeError("Falha no expurgo; nada foi removido (requer o papel proprietário do schema)") from exc
+        try:
+            _remove(files)
+        except OSError as exc:
+            event("purge_failed", level="ERROR", scope=scope, error_type=type(exc).__name__)
+            raise PurgeError("Registros removidos, mas há arquivos que não puderam ser apagados; "
+                             "corrija a permissão e execute de novo") from exc
         event("purge_executed", scope=scope, partition=partition, counts=counts)
         return counts
     finally:
@@ -152,9 +222,10 @@ def _audit(connection, scope, partition, older_than_days, dry_run, reason, count
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Expurgo administrativo (simulação por padrão)")
-    parser.add_argument("--scope", choices=("partition", "old_revisions"), required=True)
+    parser.add_argument("--scope", choices=("partition", "old_revisions", "stale_files"), required=True)
     parser.add_argument("--partition", help="ano=AAAA/mes=MM/uf=XX (escopo partition)")
-    parser.add_argument("--older-than-days", type=int, help="idade mínima das revisões (escopo old_revisions)")
+    parser.add_argument("--older-than-days", type=int,
+                        help="idade mínima (escopos old_revisions e stale_files)")
     parser.add_argument("--reason", required=True, help="motivo, registrado na auditoria")
     parser.add_argument("--execute", action="store_true", help="remove de fato; sem isto é só simulação")
     args = parser.parse_args(argv)

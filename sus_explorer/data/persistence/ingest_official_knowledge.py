@@ -1,6 +1,7 @@
 """Operator-only import of complete official norms into versioned PostgreSQL RAG."""
 from __future__ import annotations
 
+import argparse
 import hashlib
 import re
 from datetime import datetime, timezone
@@ -10,7 +11,7 @@ from bs4 import BeautifulSoup, NavigableString, Tag
 from psycopg.types.json import Jsonb
 
 from ...rag import KnowledgeStore, legal_chunks
-from .database import connect_migrator
+from .database import connect_indexer
 
 
 SOURCES = {
@@ -60,15 +61,25 @@ def _official_text(raw: bytes, norm_id: str) -> str:
     return content
 
 
+MAX_SOURCE_BYTES = 3_000_000
+
+
 def _download(url: str) -> bytes:
-    response = requests.get(url, timeout=(5, 35), allow_redirects=False,
-                            headers={"User-Agent": "SUS-Explorer-document-ingest/1.0"})
-    if response.status_code != 200 or len(response.content) > 3_000_000:
-        raise RuntimeError("Fonte oficial indisponível ou excedeu limite")
-    return response.content
+    # Streamed so that the size limit applies before the body is held in memory.
+    with requests.get(url, timeout=(5, 35), allow_redirects=False, stream=True,
+                      headers={"User-Agent": "SUS-Explorer-document-ingest/1.0"}) as response:
+        if response.status_code != 200:
+            raise RuntimeError("Fonte oficial indisponível")
+        body = bytearray()
+        for chunk in response.iter_content(65536):
+            body += chunk
+            if len(body) > MAX_SOURCE_BYTES:
+                raise RuntimeError("Fonte oficial excedeu o limite")
+    return bytes(body)
 
 
-def ingest() -> None:
+def ingest(approved: frozenset[str] = frozenset()) -> None:
+    """Stage the official texts; publish only the source digests a person approved."""
     store = KnowledgeStore()
     prepared = []
     for norm_id, (url, title, _minimum_articles) in SOURCES.items():
@@ -83,7 +94,7 @@ def ingest() -> None:
     # Staged versions are invisible to the reader. Existing documents and their
     # embeddings remain intact until every new version has been indexed.
     for norm_id, url, title, raw, content, source_hash, content_hash, reference in prepared:
-        with connect_migrator() as db, db.transaction():
+        with connect_indexer() as db, db.transaction():
             existing = db.execute("SELECT id, content_hash, original_sha256 FROM knowledge_documents WHERE original_reference=%s",
                                   (reference,)).fetchone()
             if existing:
@@ -108,7 +119,15 @@ def ingest() -> None:
         status = store.reindex(reference)
         print(f"{norm_id}: {status}")
 
-    with connect_migrator() as db, db.transaction():
+    pending = [item for item in prepared if item[5] not in approved]
+    prepared = [item for item in prepared if item[5] in approved]
+    for norm_id, _url, _title, _raw, _content, source_hash, _content_hash, reference in pending:
+        print(f"{norm_id}: preparado, ainda não publicado. Revise o texto ({reference}) "
+              f"e publique com --approve {source_hash}")
+    if not prepared:
+        return
+
+    with connect_indexer() as db, db.transaction():
         db.execute("SELECT pg_advisory_xact_lock(91627136)")
         for norm_id, _url, _title, _raw, _content, source_hash, _content_hash, reference in prepared:
             row = db.execute("""SELECT id, indexing_status, embedding_model, original_sha256
@@ -130,8 +149,15 @@ def ingest() -> None:
                 WHERE source='project_docs' AND original_reference=%s""",
                 (f"data/knowledge/legislation/{legacy}",))
             db.execute("UPDATE knowledge_documents SET source='project_docs' WHERE id=%s", (row["id"],))
-    print("Três versões integrais promovidas; versões anteriores preservadas")
+    print(f"{len(prepared)} versão(ões) integral(is) publicada(s); anteriores preservadas")
+
+
+def main(argv=None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--approve", action="append", default=[], metavar="SHA256",
+                        help="SHA-256 da fonte revisada; repita para cada documento")
+    ingest(frozenset(value.strip().lower() for value in parser.parse_args(argv).approve))
 
 
 if __name__ == "__main__":
-    ingest()
+    main()

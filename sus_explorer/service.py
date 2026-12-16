@@ -76,7 +76,9 @@ def _presentable_sources(hits: list[dict], diagnostics: dict) -> list[dict]:
         sources.append({"title": hit.get("display_title") or hit["title"],
                         "reference": hit.get("reference_url"),
                         "organization": hit.get("organization"),
-                        "section": _document_section(hit.get("content", ""))})
+                        "section": _document_section(hit.get("content", "")),
+                        # The cited text goes with the synthesis so it can be checked.
+                        "excerpt": hit.get("content", "")[:700]})
     return sources
 
 
@@ -216,8 +218,7 @@ class SUSExplorer:
                       index_available=diagnostics.get("index_available"))
                 generation_started = time.perf_counter()
                 stage = "inference"
-                answer = answer_with_context(self.llm.client, question, {}, context_hits, diagnostics,
-                                             synthesize=True)
+                answer = answer_with_context(self.llm.client, question, context_hits, diagnostics)
                 elapsed("generation_ms", generation_started)
                 diagnostics["total_ms"] = int((time.perf_counter() - request_started) * 1000)
             except Exception as exc:
@@ -355,31 +356,20 @@ class SUSExplorer:
             context_hits = select_context_hits(hits, diagnostics if document_context_requested else None)
             if document_context_requested:
                 diagnostics["context_chunk_count"] = len(context_hits)
+            # Calculated figures are always rendered by code; the model never writes them.
+            generation_started = time.perf_counter()
+            answer = deterministic_answer(plan, result)
+            profiling["generation_mode"] = "deterministic"
             if document_context_requested:
-                from .analytics.temporal_query import temporal_answer_payload
-                payload = temporal_answer_payload(plan, result) if plan.operation == "temporal" else result.model_dump()
-                generation_started = time.perf_counter()
                 try:
-                    answer = answer_with_context(self.llm.client, document_question, payload, context_hits, diagnostics)
+                    documentary = answer_with_context(self.llm.client, document_question, context_hits,
+                                                      diagnostics)
                 except Exception as exc:
-                    answer = deterministic_answer(plan, result)
+                    documentary = INSUFFICIENT_CONTEXT
                     diagnostics["generation_fallback"] = classify_query_error(exc, stage="generation").code
-                elapsed("generation_ms", generation_started)
-            else:
-                generation_started = time.perf_counter()
-                # A simple deterministic plan does not need a second model call.
-                if planner_source in {"regex", "conversation_refinement"}:
-                    answer = deterministic_answer(plan, result)
-                    profiling["generation_mode"] = "deterministic"
-                else:
-                    try:
-                        answer = self.llm.answer(question, plan, result)
-                        profiling["generation_mode"] = "ollama"
-                    except Exception as exc:
-                        answer = deterministic_answer(plan, result)
-                        profiling["generation_mode"] = "deterministic_fallback"
-                        profiling["generation_failure"] = classify_query_error(exc, stage="generation").code
-                elapsed("generation_ms", generation_started)
+                if documentary != INSUFFICIENT_CONTEXT:
+                    answer += "\n\n" + documentary
+            elapsed("generation_ms", generation_started)
             event("rag_answer_completed", retrieval_ms=retrieval_ms,
                   generation_ms=int((time.perf_counter() - rag_started) * 1000) - retrieval_ms,
                   retrieved_chunks=len(hits), included_chunks=len(context_hits))

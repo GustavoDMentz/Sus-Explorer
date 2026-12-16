@@ -8,7 +8,7 @@ import logging
 from typing import Callable
 
 from .data.remote.opendatasus_catalog import discover
-from .data.parquet_store import published_path
+from .data.parquet_store import published_path, stat_signature
 from .data.csv_source import UFS
 import pyarrow.parquet as pq
 from .data.parquet_store import SCHEMA
@@ -24,6 +24,8 @@ LOCAL_PARTIAL = "Dados processados parcialmente"
 LOCAL_RUNNING = "Ingestão em andamento"
 LOCAL_FAILED = "Falha de processamento"
 LOCAL_MISSING = "Dados não processados"
+LOCAL_UNVERIFIED = "Integridade não comprovada: reimporte a competência"
+LOCAL_INTEGRITY_FAILED = "Arquivo publicado divergente ou ausente"
 _PARTITION = re.compile(r"^ano=(\d{4})/mes=(\d{2})/uf=([A-Z]{2})$")
 
 
@@ -62,7 +64,11 @@ def published_partitions(*, connect_db, labels: list[str] | None = None) -> dict
             continue
         published[label] = {"year": year, "month": month, "uf": uf,
                             "rows": record["records_inserted"],
-                            "path": path, "finished_at": record["finished_at"]}
+                            "path": path, "finished_at": record["finished_at"],
+                            "source_sha256": metadata.get("source_sha256"),
+                            "parquet_sha256": metadata.get("parquet_sha256"),
+                            "source_origin": metadata.get("source_origin") or "operator_declared",
+                            "signature": stat_signature(path)}
     logger.info("parquet_publications_recognized count=%s competences=%s",
                 len(published), len({(p["year"], p["month"]) for p in published.values()}))
     return published
@@ -101,6 +107,10 @@ def _local_state(record: dict | None) -> tuple[str, int | None, object | None]:
     status = record.get("status")
     if _reconciled_path(record) is not None:
         return LOCAL_ACQUIRED, received, record.get("finished_at")
+    metadata = record.get("metadata") or {}
+    if status == "SUCCESS" and metadata.get("storage") == "parquet":
+        state = LOCAL_INTEGRITY_FAILED if metadata.get("parquet_sha256") else LOCAL_UNVERIFIED
+        return state, received if isinstance(received, int) else None, record.get("finished_at")
     if status in {"RUNNING", "DISCOVERING_SOURCE", "DOWNLOADING", "VALIDATING", "IMPORTING", "RECONCILING"}:
         return LOCAL_RUNNING, received if isinstance(received, int) else None, record.get("started_at")
     if status in {"FAILED", "CANCELLED"}:

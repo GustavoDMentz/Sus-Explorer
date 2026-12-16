@@ -1,0 +1,4 @@
+# Use a GPU do host:  docker compose -f compose.yaml -f compose.gpu.yaml up -d
+services:
+  ollama:
+    gpus: all

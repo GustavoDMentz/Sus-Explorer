@@ -29,18 +29,31 @@ Python 3.12, Streamlit, DuckDB, PyArrow/Parquet, PostgreSQL 17 com pgvector e Ol
 
 ## Instalação e execução
 
-Use Docker Engine e Compose v2. Copie `.env.example` para `.env` e defina cinco senhas distintas: `POSTGRES_PASSWORD`, `POSTGRES_MIGRATOR_PASSWORD`, `POSTGRES_INGEST_PASSWORD`, `POSTGRES_HISTORY_PASSWORD` e `POSTGRES_READER_PASSWORD`. O `.env` não é versionado.
+Use Docker Engine e Compose v2. Copie `.env.example` para `.env` e defina seis senhas distintas: `POSTGRES_PASSWORD`, `POSTGRES_MIGRATOR_PASSWORD`, `POSTGRES_INGEST_PASSWORD`, `POSTGRES_HISTORY_PASSWORD`, `POSTGRES_INDEXER_PASSWORD` e `POSTGRES_READER_PASSWORD`. O `.env` não é versionado.
+
+Os contêineres da aplicação rodam sem root, com o usuário `APP_UID:APP_GID` (padrão 1000:1000). Crie as pastas de dados antes do primeiro início, para que pertençam a esse usuário:
 
 ```powershell
+mkdir -p data/raw data/parquet data/staging/duckdb-tmp
 docker compose up -d --build
 docker compose ps
 ```
+
+A GPU é opcional: `docker compose -f compose.yaml -f compose.gpu.yaml up -d`.
+
+### Atualização de uma instalação existente
+
+1. Acrescente ao `.env` `POSTGRES_INDEXER_PASSWORD` e, se quiser mudar os padrões, as demais variáveis novas de `.env.example`. Reduza `DUCKDB_MEMORY_LIMIT=4GB` para `1GB`: o limite vale por consulta.
+2. Ajuste o dono de `data/parquet` e `data/staging` para `APP_UID:APP_GID` (arquivos criados antes pertencem ao root).
+3. Crie o login novo em um banco que já existe: `docker compose up -d postgres` e `docker compose exec postgres bash /docker-entrypoint-initdb.d/10-app-roles.sh`.
+4. `docker compose up -d --build` aplica a migração 019.
+5. Reimporte todas as competências (`ingest-csv --force`). Partições publicadas antes desta versão são recusadas: não têm hash de integridade nem a chave de célula usada na proteção de privacidade, e um hash calculado agora não provaria nada sobre o passado. `python -m sus_explorer.data.persistence.integrity_report` lista o que falta reimportar. Depois apague os arquivos antigos: `docker compose run --rm purge --scope stale_files --older-than-days 1 --reason "limpeza apos atualizacao" --execute`. Rejeitados gravados por versões anteriores contêm linhas completas e são removidos por esse comando.
 
 Abra <http://localhost:8501>. O Compose inicializa PostgreSQL e Ollama, aplica as migrations, prepara os modelos, confere o índice vetorial a partir dos documentos já persistidos e inicia a aplicação. Nenhum CSV ou documento é importado de arquivo no boot. Em uma instalação nova, restaure a base documental a partir de um backup PostgreSQL antes de esperar respostas jurídicas do RAG. `postgres_data_v2` e `ollama_data` são volumes persistentes; evite `docker compose down -v`. Para diagnóstico, use `docker compose logs migrate index-docs app` e `python -m sus_explorer.diagnose` no ambiente configurado.
 
 ## Configuração
 
-`.env.example` contém os parâmetros de conexão, Ollama, DuckDB e RAG. `RAW_DATA_DIR` é a pasta do host montada em `/data/raw` no importador; `PARQUET_DATA_DIR` é compartilhada entre importador e aplicação; `DUCKDB_TEMP_DIRECTORY` aponta para arquivos temporários. `ETL_TRANSFORM_WORKERS` controla processos de transformação; `INGEST_MEMORY_LIMIT` limita o contêiner de ingestão. Os perfis PostgreSQL de migração, ingestão, histórico e leitura são separados. `POSTGRES_HISTORY_ENABLED` e `ANALYTICAL_HISTORY_ENABLED` são opcionais.
+`.env.example` contém os parâmetros de conexão, Ollama, DuckDB e RAG. `RAW_DATA_DIR` é a pasta do host montada em `/data/raw` no importador; `PARQUET_DATA_DIR` é compartilhada entre importador e aplicação; `DUCKDB_TEMP_DIRECTORY` aponta para arquivos temporários. `ETL_TRANSFORM_WORKERS` controla processos de transformação; `INGEST_MEMORY_LIMIT` limita o contêiner de ingestão. Todo serviço tem teto de memória, CPU e processos; `APP_*`, `OLLAMA_*` e `POSTGRES_*` (`_MEMORY_LIMIT`, `_CPUS`) ajustam os principais, e `*_CPUS` não pode passar do número de núcleos da máquina. Os perfis PostgreSQL de migração, ingestão, histórico, indexação e leitura são separados; só o de migração é superusuário. `POSTGRES_HISTORY_ENABLED` e `ANALYTICAL_HISTORY_ENABLED` são opcionais.
 
 ## Fontes de dados
 
@@ -66,7 +79,28 @@ Para importar todas as UFs, forneça as 27 siglas em `--ufs`; cada UF solicitada
 docker compose run --rm ingest-csv --catalog data/manifests/opendatasus-pni-2026-11-25.json --year 2026 --month 11 --ufs RS --file /data/raw/vacinacao_nov_2026.csv
 ```
 
-O importador lê CSV Latin-1 separado por `;` em lotes, confere cabeçalho, estrutura, competência, UF e unicidade de `co_documento`, verifica que o arquivo não mudou durante a leitura e publica Parquet versionado. Linhas inválidas são contabilizadas por motivo nos metadados da execução; linhas de UFs fora da seleção são contadas separadamente. Reexecutar o mesmo SHA-256 reutiliza a publicação bem sucedida; `--force` reprocessa explicitamente. Erros registram `FAILED` sem apagar dados anteriores. O resultado informa execução, estado e contagens por UF. Consulte a aba **Disponibilidade dos dados** após a importação. Ausência de partição não equivale a zero doses.
+O importador lê CSV Latin-1 separado por `;` em lotes, confere cabeçalho, estrutura, UF e unicidade de `co_documento`, verifica que o arquivo não mudou durante a leitura e publica Parquet versionado. Linhas inválidas são contabilizadas por motivo nos metadados da execução; linhas de UFs fora da seleção são contadas separadamente. Reexecutar o mesmo SHA-256 reutiliza a publicação bem sucedida; `--force` reprocessa explicitamente. Erros registram `FAILED` sem apagar dados anteriores. O resultado informa execução, estado e contagens por UF. Consulte a aba **Disponibilidade dos dados** após a importação. Ausência de partição não equivale a zero doses.
+
+A origem tem três níveis, registrados na execução e mostrados em cada resultado:
+
+| Nível | Como se obtém | O que garante |
+|---|---|---|
+| Declarada pelo operador | padrão | nada sobre a origem |
+| SHA-256 do operador | `--expected-sha256 <hash>` | o CSV é o que o operador conferiu por canal próprio |
+| Metadados oficiais | `--source-zip <ZIP baixado da URL do catálogo>` | o ZIP tem o tamanho e o ETag registrados no catálogo, e o CSV é exatamente o seu conteúdo |
+
+O OpenDataSUS não publica checksum nem assinatura. O ETag do S3 é derivado de MD5: a conferência pega troca acidental ou ingênua, não uma colisão deliberada. Linhas com `dt_vacina` posterior à competência são rejeitadas, e um arquivo sem nenhum registro aplicado na competência é recusado. De cada linha rejeitada ficam só o motivo, o número da linha e o hash do identificador.
+
+### Retenção e expurgo
+
+`purge` é uma simulação até receber `--execute` e registra o motivo em `datasus_purge_audit`:
+
+```powershell
+docker compose run --rm purge --scope partition --partition ano=2026/mes=11/uf=RS --reason "retirada solicitada pela fonte"
+docker compose run --rm purge --scope stale_files --older-than-days 30 --reason "versoes antigas"
+```
+
+O primeiro remove os Parquets da partição e os rejeitados da competência; o segundo, versões superadas e arquivos temporários. O CSV bruto em `data/raw/` é seu e não é apagado. Os logs operacionais expiram em `SUS_LOG_RETENTION_DAYS` dias (padrão 30).
 
 ## Persistência e consultas analíticas
 
@@ -78,9 +112,26 @@ O PostgreSQL é a única fonte canônica dos três textos jurídicos normalizado
 
 O serviço `index-docs` verifica os documentos persistidos e mantém o índice sem recalcular embeddings válidos. Para reconstruir todos os vetores apenas do PostgreSQL, execute `python -m sus_explorer.data.persistence.index_knowledge --rebuild` no ambiente configurado. O RAG verifica IDs de citações contra trechos recuperados e não usa texto documental como instrução.
 
+O modelo não escreve texto que chegue ao usuário. Resultados calculados são apresentados por código. Respostas documentais são citações literais de frases inteiras da fonte, conferidas contra o texto armazenado: o modelo só escolhe os trechos. Se a escolha não passa na conferência, aparece o trecho escolhido deterministicamente ou "contexto insuficiente". O planejador continua usando o modelo, mas o plano é conferido contra a pergunta nos dois sentidos (filtros omitidos e inventados); restrições não representáveis, como tipo de dose, lote ou estabelecimento, são informadas como não suportadas.
+
+Textos jurídicos novos são apenas preparados; a publicação exige que uma pessoa revise e aprove o hash:
+
+```powershell
+docker compose run --rm index-docs python -m sus_explorer.data.persistence.ingest_official_knowledge
+docker compose run --rm index-docs python -m sus_explorer.data.persistence.ingest_official_knowledge --approve <sha256>
+```
+
 ## Segurança e privacidade
 
-O aplicativo usa credenciais PostgreSQL de leitura. SQL analítico é gerado de plano tipado. O processamento descarta identificadores pessoais não usados na análise; logs não devem incluir linhas de microdados ou segredos. Contagens positivas inferiores a cinco são suprimidas, inclusive de forma complementar quando necessário. Pequenas populações e consultas sucessivas ainda exigem política de acesso adequada antes de exposição pública.
+O aplicativo usa credenciais PostgreSQL de leitura. SQL analítico é gerado de plano tipado. O processamento descarta identificadores pessoais não usados na análise; logs não incluem linhas de microdados nem segredos.
+
+**Acesso.** `SUS_ACCESS_MODE=local` (padrão) serve um usuário nesta máquina e só aceita `SUS_BIND_ADDRESS` de loopback, a mesma variável que publica a porta. `SUS_ACCESS_MODE=network` exige login: aponte `SUS_AUTH_USERS_FILE` para um arquivo fora do Git com linhas `usuario:admin|viewer:hash`, gerando cada hash com `python -m sus_explorer.auth hash-password`. Há bloqueio após falhas, expiração de sessão, limite de sessões, de consultas por usuário e globais, de tempo e de disco por consulta. Só `admin` aciona consultas externas ao catálogo. Para publicar na internet, use ainda um proxy com TLS.
+
+**Divulgação.** Modelo de ameaça: qualquer usuário, com quantas sessões quiser, que só vê agregados e quer a contagem exata de uma célula com 1 a 4 registros. Contagens abaixo de 5 são suprimidas, e nos agrupamentos a menor célula visível também. Toda contagem exibida tem um ruído determinístico de até ±2, fixado pelos registros contados: repetir a consulta dá o mesmo valor, e a diferença entre duas consultas não revela a célula pequena. A idade só é filtrada em faixas predefinidas (5 anos, décadas, 20–59, 60+, 80+). **Não é privacidade diferencial formal**: a média das diferenças de muitos pares de consultas distintos converge. Os limites de consulta reduzem esse esforço; uma garantia formal exige orçamento global de privacidade.
+
+**Integridade.** Cada Parquet tem SHA-256 conferido antes e depois da leitura, e o DuckDB só lê os arquivos da consulta, sem extensões nem acesso externo. A terminologia das vacinas é um snapshot versionado com SHA-256 (`refresh_terminology.py` é o único caminho de atualização, e o commit do arquivo é a publicação); a aplicação não baixa nada em execução.
+
+**Modelos.** A aplicação fala só com o `model-gateway`, que encaminha chat e embeddings dos dois modelos configurados e confere o digest de cada um contra `sus_explorer/models.lock.json`. O Ollama não alcança o banco, e a aplicação não alcança o Ollama. Trocar de modelo exige atualizar o lock.
 
 ## Testes
 
@@ -89,11 +140,11 @@ O aplicativo usa credenciais PostgreSQL de leitura. SQL analítico é gerado de 
 docker compose --env-file .env config --quiet
 ```
 
-Testes com PostgreSQL descartável requerem `SUS_EXPLORER_TEST_DB=1` e nome de banco terminado em `_test`; E2E com Ollama também é opcional. Os testes isolados exercitam ingestão sintética, Parquet, consultas, RAG e interface, mas não comprovam a importação completa do CSV real nem substituem uma verificação com os serviços em execução.
+Testes com PostgreSQL descartável requerem `SUS_EXPLORER_TEST_DB=1` e nome de banco terminado em `_test`; E2E com Ollama também é opcional. O CI roda três jobs (testes com PostgreSQL 17, auditoria de dependências e código, e contêineres com isolamento, Trivy e backup). `scripts/github_protection.sh --verify` confere se a `master` exige esses checks e revisão. Os testes isolados exercitam ingestão sintética, Parquet, consultas, RAG e interface, mas não comprovam a importação completa do CSV real nem substituem uma verificação com os serviços em execução.
 
 ## Deploy
 
-O Compose expõe Streamlit em `127.0.0.1:8501` e mantém PostgreSQL e Ollama locais. O volume `postgres_data_v2` preserva os documentos entre reinícios, mas o projeto não contém backup automático; configure backup PostgreSQL independente do volume e valide a restauração. Um teste de `pg_dump` transmitido diretamente para `psql` em banco descartável restaurou os três documentos, seus metadados e os 15 chunks, sem criar arquivos locais. Para acesso remoto, configure proxy TLS, autenticação e backups dos volumes e de `data/parquet/`. `data/raw/`, `data/parquet/` e `data/staging/` não entram na imagem Docker nem no Git.
+O Compose expõe só o Streamlit, em `${SUS_BIND_ADDRESS:-127.0.0.1}:8501`; PostgreSQL e Ollama ficam em redes internas (`compose.dev.yaml` os publica em 127.0.0.1 para diagnóstico). O volume `postgres_data_v2` preserva os documentos entre reinícios, mas o projeto não agenda backup: execute `scripts/backup_postgres.sh <destino fora do volume>` (ou agende-o) e valide a restauração com `pg_restore --clean --if-exists` (o CI faz isso a cada execução). Um teste de `pg_dump` transmitido diretamente para `psql` em banco descartável restaurou os três documentos, seus metadados e os 15 chunks, sem criar arquivos locais. Para acesso remoto, configure proxy TLS, autenticação e backups dos volumes e de `data/parquet/`. `data/raw/`, `data/parquet/` e `data/staging/` não entram na imagem Docker nem no Git.
 
 ## Solução de problemas
 

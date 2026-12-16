@@ -8,6 +8,7 @@ import re
 _INLINE_IMAGE = re.compile(r"!\[([^\]]*)\]\([^)]*\)")
 _REFERENCE_IMAGE = re.compile(r"!\[([^\]]*)\]\[[^\]]*\]")
 _HTML_IMAGE = re.compile(r"(?i)<\s*img\b[^>]*>")
+_IMAGE_OPENING = re.compile(r"!+\[")
 
 
 def strip_remote_images(text: str) -> str:
@@ -20,4 +21,7 @@ def strip_remote_images(text: str) -> str:
         return text
     text = _INLINE_IMAGE.sub(lambda m: m.group(1), text)
     text = _REFERENCE_IMAGE.sub(lambda m: m.group(1), text)
+    # Nested brackets, escapes and shortcut references slip past the patterns above.
+    # Markdown has no image without "![", so removing the "!" closes every form.
+    text = _IMAGE_OPENING.sub("[", text)
     return _HTML_IMAGE.sub("", text)

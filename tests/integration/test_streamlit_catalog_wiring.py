@@ -29,10 +29,15 @@ def test_catalog_renders_and_compares_postgres_status(monkeypatch):
     monkeypatch.setenv("POSTGRES_HISTORY_ENABLED", "0")
     monkeypatch.setenv("ANALYTICAL_HISTORY_ENABLED", "0")
 
-    app = AppTest.from_file(APP).run()
+    app = AppTest.from_file(APP)
+    app.session_state["active_section"] = "Disponibilidade"
+    app.run()
     assert not app.exception
     assert "local_explorer" in app.session_state
 
+    # Sem banco não há publicações: a escolha de UF e ano é explícita.
+    app.selectbox(key="catalog_uf").set_value("RS")
+    app.number_input(key="catalog_year").set_value(2026)
     app.button(key="catalog_check").click().run()
     assert not app.exception
     assert calls == [("RS", 2026)]

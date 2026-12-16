@@ -17,7 +17,19 @@ from typing import Any, Iterable, Mapping
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 SCHEMA_VERSION = 1
-OPERATIONAL_LOG_ROOT = Path(__file__).resolve().parent.parent / "logs"
+OPERATIONAL_LOG_ROOT = Path(os.getenv("SUS_LOG_DIR") or Path(__file__).resolve().parent.parent / "logs")
+MAX_LOG_BYTES = 20 * 1024 * 1024  # per run file, with one rotated copy
+
+
+def _drop_expired_logs(log_root: Path) -> None:
+    """Remove run files older than SUS_LOG_RETENTION_DAYS (default 30; 0 keeps all)."""
+    days = int(os.getenv("SUS_LOG_RETENTION_DAYS", "30"))
+    if days <= 0:
+        return
+    cutoff = datetime.now(timezone.utc).timestamp() - days * 86400
+    for path in log_root.glob("*.jsonl*"):
+        if path.stat().st_mtime < cutoff:
+            path.unlink(missing_ok=True)
 _SENSITIVE_KEY = re.compile(
     r"(^|_)(authorization|credential|credentials|password|passwd|pwd|senha|secret|token|"
     r"api_key|apikey|access_key|accesskey|private_key|dsn|database_url|connection_string|"
@@ -173,6 +185,7 @@ class JsonlRunLogger:
         try:
             log_root.mkdir(mode=0o700, parents=True, exist_ok=True)
             self.path = log_root / f"{self.run_id}.jsonl"
+            _drop_expired_logs(log_root)
         except Exception as exc:
             self.last_error = exc
 
@@ -192,6 +205,8 @@ class JsonlRunLogger:
             encoded = json.dumps(safe_record, ensure_ascii=False, sort_keys=True)
             if self.path is not None:
                 with self._lock:
+                    if self.path.exists() and self.path.stat().st_size > MAX_LOG_BYTES:
+                        os.replace(self.path, self.path.with_name(self.path.name + ".1"))
                     descriptor = os.open(
                         self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600
                     )

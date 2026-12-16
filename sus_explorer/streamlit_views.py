@@ -339,6 +339,25 @@ def render_document_sources(payload):
                     st.markdown(f"[{label}]({source['reference']})")
                 else:
                     st.write(strip_remote_images(label))
+                if source.get('excerpt'):
+                    st.text(source['excerpt'])  # literal: never interpreted as Markdown
+
+
+ORIGIN_LABELS = {
+    'official_metadata': 'O ZIP de origem conferiu com o tamanho e o ETag do catálogo oficial '
+                         '(verificação de consistência, não uma assinatura da fonte).',
+    'operator_sha256': 'O SHA-256 do CSV conferiu com o valor informado pelo operador; '
+                       'a fonte oficial não publica checksum.',
+    'operator_declared': 'Origem declarada pelo operador, não verificada.',
+}
+
+
+def origin_label(origin):
+    """What was checked about the source, and that the local files matched their digests."""
+    text = ORIGIN_LABELS.get(origin.get('source_origin'), ORIGIN_LABELS['operator_declared'])
+    if origin.get('local_integrity') == 'parquet_sha256_verified':
+        text += ' Arquivos locais conferidos por SHA-256 antes e depois da leitura.'
+    return text
 
 
 def render_analytic_source(payload):
@@ -348,6 +367,10 @@ def render_analytic_source(payload):
     interval = (f"{plan['start_month']:02d}/{plan['start_year']} a {plan['end_month']:02d}/{plan['end_year']}"
                 if all(plan.get(name) is not None for name in ('start_month', 'start_year', 'end_month', 'end_year')) else None)
     basis = 'Data de aplicação' if plan.get('date_basis') == 'application' else 'Competência de publicação'
+    # Show the age band the query really used, not the one that was asked for.
+    result_provenance = (payload.get('result') or {}).get('provenance') or {}
+    age_min, age_max = (result_provenance.get('source_provenance', result_provenance).get('age_filter')
+                        or [plan.get('age_min'), plan.get('age_max')])
     filters = [f"{basis}: {plan['month']:02d}/{plan['year']}" if plan.get('month') and plan.get('year') else f"{basis}: {plan['year']}" if plan.get('year') else None,
                f"Período: {interval}" if interval else None,
                f"Abrangência: {plan.get('uf') or 'Brasil'}", "Métrica: doses/registros",
@@ -355,14 +378,17 @@ def render_analytic_source(payload):
                f"Vacina: {plan['vaccine_text']}" if plan.get('vaccine_text') else None,
                f"Código da vacina: {plan['vaccine_code']}" if plan.get('vaccine_code') else None,
                f"Sexo: {plan['sex']}" if plan.get('sex') else None,
-               f"Idade mínima: {plan['age_min']}" if plan.get('age_min') is not None else None,
-               f"Idade máxima: {plan['age_max']}" if plan.get('age_max') is not None else None,
+               f"Idade mínima: {age_min}" if age_min is not None else None,
+               f"Idade máxima: {age_max}" if age_max is not None else None,
                f"Agrupamento: {plan['group_by']}" if plan.get('group_by') else None]
     with st.expander('Origem e recorte dos dados'):
-        st.write('Registros oficiais SI-PNI em arquivos Parquet, consultados com DuckDB.')
-        st.write(' · '.join(item for item in filters if item))
         provenance = (payload.get('result') or {}).get('provenance') or {}
         origin = provenance.get('source_provenance', provenance)
+        st.write('Registros SI-PNI em arquivos Parquet, consultados com DuckDB. ' + origin_label(origin))
+        st.write(' · '.join(item for item in filters if item))
+        for item in origin.get('partition_sources') or []:
+            st.caption(f"{item['partition']}: CSV SHA-256 {str(item.get('source_sha256'))[:16]}… · "
+                       f"Parquet SHA-256 {str(item.get('parquet_sha256'))[:16]}…")
         if origin.get('missing_partitions'):
             st.write('Cobertura parcial: faltam dados publicados para parte do período ou das UFs consultadas.')
 
@@ -377,14 +403,14 @@ def render_result(payload, question='', comparison_executor=None):
     data = result.get('data', {})
     plan = payload.get('plan') or {}
     if operation == 'count':
-        answer = (count_answer(plan, data) if plan.get('operation') == 'count'
+        answer = (count_answer(plan, data, result.get('provenance')) if plan.get('operation') == 'count'
                   and payload.get('intent') != 'hybrid' else payload.get('answer') or 'Resultado indisponível.')
         st.markdown(strip_remote_images(answer))
     elif operation == 'group' and data.get('rows'):
         rows = data['rows']
         labels = [str(row.get('official_display') or row.get('value') or row.get('code') or row.get('display') or '—') for row in rows]
         frame = pd.DataFrame({'Grupo': labels, 'Registros de vacinação': [chart_number(row['count']) for row in rows]})
-        answer = (group_answer(plan, data) if plan.get('operation') == 'group'
+        answer = (group_answer(plan, data, result.get('provenance')) if plan.get('operation') == 'group'
                   and payload.get('intent') != 'hybrid' else payload.get('answer'))
         if answer:
             st.markdown(strip_remote_images(answer))

@@ -11,16 +11,20 @@ from sus_explorer.service import SUSExplorer
 from sus_explorer.schemas import QueryPlan
 from copy import deepcopy
 from sus_explorer.rag import INSUFFICIENT_CONTEXT
-from sus_explorer.streamlit_views import render_result, render_document_sources
+from sus_explorer.streamlit_views import origin_label, render_result, render_document_sources
 from sus_explorer.streamlit_ui import install_app_shell, metric_card, query_loading, status_message
 from sus_explorer.availability import inspect_availability, published_partitions, LOCAL_ACQUIRED
 from sus_explorer.data.csv_source import UFS
 from sus_explorer.data.persistence.database import connect_reader
 from sus_explorer.text_safety import strip_remote_images
+from sus_explorer.rate_limit import allow_query
+from sus_explorer.streamlit_auth import logout_button, require_access
 
 st.set_page_config(page_title='SUS Explorer', page_icon='◈', layout='wide',
                    initial_sidebar_state='expanded')
 install_app_shell()
+ACCESS = require_access()  # nothing below runs, and no data is read, without access
+logout_button()
 
 
 def get_explorer():
@@ -68,6 +72,12 @@ def begin_query():
     if not question:
         st.session_state['query_state'] = 'initial'
         st.session_state['query_input_message'] = 'Digite uma pergunta para consultar.'
+        st.session_state.pop('pending_query', None)
+        return
+
+    if not allow_query(ACCESS['user']):
+        st.session_state['query_state'] = 'initial'
+        st.session_state['query_input_message'] = 'Muitas consultas em pouco tempo. Aguarde um minuto.'
         st.session_state.pop('pending_query', None)
         return
 
@@ -221,6 +231,7 @@ if active_section == 'Explorar':
                 st.session_state.pop('pending_query', None)
                 messages = st.session_state.setdefault('conversation_messages', [])
                 messages.append({'question': pending_question, 'result': deepcopy(payload)})
+                del messages[:-30]  # memória da sessão limitada
                 plan = payload.get('plan') or {}
                 if plan.get('operation') == 'document':
                     st.session_state.pop('conversation_context', None)
@@ -309,7 +320,8 @@ if active_section == 'Explorar':
                 begin_query()
                 st.rerun()
 
-    chat_question = st.chat_input('Pergunte sobre doses, período e localidade disponíveis', key='chat_question')
+    chat_question = st.chat_input('Pergunte sobre doses, período e localidade disponíveis', key='chat_question',
+                                  max_chars=1000)
     if chat_question:
         st.session_state['query_question'] = chat_question
         begin_query()
@@ -362,7 +374,9 @@ if active_section == 'Disponibilidade':
         except Exception:
             st.session_state.pop('catalog_result', None)
             st.error('Não foi possível consultar a disponibilidade local agora. Tente novamente.')
-    if refresh_remote.button('Atualizar fonte oficial', key='catalog_refresh_remote'):
+    if ACCESS['role'] != 'admin':
+        refresh_remote.caption('Atualizar a fonte oficial exige perfil de administrador.')
+    elif refresh_remote.button('Atualizar fonte oficial', key='catalog_refresh_remote'):
         try:
             from sus_explorer.availability import refresh_official_catalogue
             with st.spinner('Consultando metadados publicados na fonte oficial…'):
@@ -384,7 +398,8 @@ if active_section == 'Disponibilidade':
                     'Período': row['Período'],
                     'Disponibilidade local': row['Disponibilidade local'],
                     'Fonte oficial': row['Fonte oficial'] if catalog['remote_checked'] else 'Não consultada',
-                    'Registros locais': row['Registros locais'] if row['Registros locais'] is not None else '—',
+                    # Coluna sempre textual: misturar int e '—' quebra a conversão Arrow.
+                    'Registros locais': str(row['Registros locais']) if row['Registros locais'] is not None else '—',
                     'Última atualização': display_datetime(row['Última atualização']),
                     'Tamanho do recurso': display_bytes(row['Tamanho do recurso']),
                 })
@@ -410,11 +425,12 @@ if active_section == 'Fontes e diagnóstico':
         executor = origin.get('executor', 'duckdb')
         columns = st.columns(3)
         columns[0].write('**Fonte**')
-        columns[0].write('Registros oficiais SI-PNI' if executor == 'duckdb' else 'Origem não verificada')
+        columns[0].write('Registros SI-PNI importados pelo operador' if executor == 'duckdb' else 'Origem não verificada')
+        columns[0].caption(origin_label(origin))
         columns[1].write('**Período**')
         columns[1].write(str(origin.get('period') or '—'))
         columns[2].write('**Cobertura dos dados**')
-        columns[2].write('Verificada' if not origin.get('missing_partitions') else 'Incompleta')
+        columns[2].write('Completa' if not origin.get('missing_partitions') else 'Incompleta')
         st.caption('Doses/registros representam eventos de vacinação, não indivíduos únicos ou cobertura vacinal.')
         if origin.get('missing_partitions'):
             st.warning('Há períodos sem registros completos; o resultado pode estar incompleto.')

@@ -42,7 +42,7 @@ class OllamaClient:
         if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password or parsed.path not in ("", "/"):
             raise ValueError("OLLAMA_BASE_URL inválida")
         trusted_compose_peer = (
-            parsed.hostname == "ollama"
+            parsed.hostname in {"ollama", "model-gateway"}
             and os.getenv("OLLAMA_TRUSTED_INTERNAL_NETWORK") == "1"
         )
         if not _is_loopback_host(parsed.hostname) and not trusted_compose_peer:

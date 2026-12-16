@@ -1,4 +1,5 @@
 """Shared, presentation-only formatting for analytical answers."""
+import re
 from decimal import Decimal
 
 MONTHS = ('janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho',
@@ -42,26 +43,49 @@ def location(plan):
     return city or UF_NAMES.get(uf, uf) or 'Brasil'
 
 
-def count_answer(plan, data):
+def _field(plan, name):
+    return plan.get(name) if isinstance(plan, dict) else getattr(plan, name, None)
+
+
+def scope_sentence(plan, provenance=None) -> str:
+    """Every dimension of the computed cut, including the ones left open.
+
+    A restriction the planner failed to represent is then visible in the answer
+    itself ("todas as vacinas"), never silently replaced by a broader count.
+    """
+    origin = (provenance or {}).get('source_provenance', provenance or {})
+    low, high = origin.get('age_filter') or [_field(plan, 'age_min'), _field(plan, 'age_max')]
+    vaccine = _field(plan, 'vaccine_text') or (f"código {_field(plan, 'vaccine_code')}" if _field(plan, 'vaccine_code') else None)
+    sex = {'F': 'feminino', 'M': 'masculino'}.get(_field(plan, 'sex'), 'todos')
+    age = ('todas' if low is None and high is None else f'{low} anos ou mais' if high is None
+           else f'até {high} anos' if low is None else f'{low} a {high} anos')
+    basis = 'data de aplicação' if _field(plan, 'date_basis') == 'application' else 'competência de publicação'
+    vaccine_text = re.sub(r'([\\`*_\[\]<>])', r'\\\1', vaccine) if vaccine else 'todas'
+    place = location(plan)
+    if _field(plan, 'municipality_code') and not _field(plan, 'municipality_name'):
+        place += f" (município IBGE {_field(plan, 'municipality_code')})"
+    return (f'Recorte calculado: {place}; vacina: {vaccine_text}; sexo: {sex}; '
+            f'idade: {age}; base: {basis}.')
+
+
+def count_answer(plan, data, provenance=None):
     value = ((data.get('count_display') or 'contagem suprimida') if data.get('suppressed')
              else number(data.get('doses')))
     when = f'Em {period(plan)}, ' if period(plan) else ''
-    answer = f'{when}{location(plan)} contabilizou **{value} registros de vacinação**.'
-    vaccine = plan.get('vaccine_text') if isinstance(plan, dict) else plan.vaccine_text
-    vaccine_code = plan.get('vaccine_code') if isinstance(plan, dict) else plan.vaccine_code
-    uf = plan.get('uf') if isinstance(plan, dict) else plan.uf
-    if not vaccine and not vaccine_code and not uf:
-        answer = answer[:-1] + ', considerando todas as vacinas presentes na base disponível.'
-    return answer
+    return (f'{when}{location(plan)} contabilizou **{value} registros de vacinação**.\n\n'
+            + scope_sentence(plan, provenance))
 
 
-def group_answer(plan, data):
+def group_answer(plan, data, provenance=None):
     rows = data.get('rows') or []
     if not rows:
         return 'A consulta não encontrou grupos com registros para os filtros informados.'
     first = rows[0]
     label = (first.get('official_display') or first.get('display') or first.get('value')
              or first.get('code') or 'grupo não identificado')
+    # The label comes from the source file: it is data, never markup.
+    label = re.sub(r'([\\`*_\[\]<>])', r'\\\1', str(label))
     value = (first.get('count_display') or 'contagem suprimida') if first.get('count') is None else number(first['count'])
     when = f'Em {period(plan)}, ' if period(plan) else ''
-    return f'{when}considerando {location(plan)}, o grupo com mais registros de vacinação foi **{label}: {value}**.'
+    return (f'{when}considerando {location(plan)}, o grupo com mais registros de vacinação foi **{label}: {value}**.\n\n'
+            + scope_sentence(plan, provenance))

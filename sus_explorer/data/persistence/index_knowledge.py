@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 
 from ...rag import KnowledgeStore
-from .database import connect_migrator
+from .database import connect_indexer
 
 
 def main():
@@ -13,7 +13,7 @@ def main():
                         help="Refaz todos os vetores a partir dos documentos no PostgreSQL")
     args = parser.parse_args()
     store = KnowledgeStore()
-    with connect_migrator() as db:
+    with connect_indexer() as db:
         rows = db.execute("SELECT original_reference FROM knowledge_documents WHERE source='project_docs' ORDER BY id").fetchall()
     for row in rows:
         reference = row["original_reference"]

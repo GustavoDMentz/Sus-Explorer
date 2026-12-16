@@ -16,6 +16,9 @@ def database(records):
     return db
 
 
+from sus_explorer.data.csv_source import hash_file
+
+
 def published_record(tmp_path, partition, rows):
     path = tmp_path.joinpath(*partition.split("/"), "published.parquet")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -25,7 +28,8 @@ def published_record(tmp_path, partition, rows):
             "finished_at": datetime.now(timezone.utc),
             "metadata": {"partition": partition, "storage": "parquet",
                          "source_rows": rows, "parquet_rows": rows,
-                         "parquet_path": str(path), "parquet_bytes": path.stat().st_size}}
+                         "parquet_path": str(path), "parquet_bytes": path.stat().st_size,
+                         "parquet_sha256": hash_file(path)}}
 
 
 def test_separates_local_absence_from_located_official_resource():

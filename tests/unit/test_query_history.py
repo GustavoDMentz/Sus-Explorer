@@ -27,6 +27,7 @@ def test_success_reports_unavailable_history_without_hiding_analytical_result(mo
     service = SUSExplorer.__new__(SUSExplorer)
     service.history_enabled = True
     service.llm = Mock()
+    service.llm.client = None  # sem classificador semântico: intenção analítica
     service.llm.plan.return_value = QueryPlan(operation="count", year=2026, month=5, uf="RS")
     service.llm.answer.return_value = "17 doses."
     service.pni = Mock()
@@ -52,6 +53,7 @@ def test_failed_execution_attempt_is_recorded_without_question(monkeypatch):
     service = SUSExplorer.__new__(SUSExplorer)
     service.history_enabled = True
     service.llm = Mock()
+    service.llm.client = None  # sem classificador semântico: intenção analítica
     service.llm.plan.return_value = QueryPlan(operation="count", year=2026, month=5, uf="RS")
     service.pni = Mock()
     service.executor = Mock()

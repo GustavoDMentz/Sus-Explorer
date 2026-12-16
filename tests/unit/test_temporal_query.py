@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from sus_explorer.analytics.temporal_query import (
     SOURCE_LABEL, TemporalQueryError, execute_temporal, temporal_answer_payload,
 )
-from sus_explorer.llm import ANSWER, PLANNER, OllamaAnalyst, planner_output_schema
+from sus_explorer.llm import PLANNER, OllamaAnalyst, planner_output_schema
 from sus_explorer.query_result import QueryResult
 from sus_explorer.schemas import QueryPlan, TemporalRequest
 from sus_explorer.service import SUSExplorer
@@ -164,8 +164,6 @@ def test_deceleration_can_coexist_with_increasing_monthly_volume():
     assert values(result, 2) == [None, None, -2, -1]
     assert [row["value"] for row in result.data["rows"]] == [10, 15, 18, 20]
     assert result.data["rows"][-1]["metrics"]["delta_2"]["interpretation"] == "MONTHLY_CHANGE_DECREASING"
-    assert "NÃO implica necessariamente queda" in ANSWER
-    assert "Nunca recalcule, corrija ou substitua" in ANSWER
 
 
 @pytest.mark.parametrize("order,values_in,label", [
@@ -265,7 +263,8 @@ def analyst(response):
 def test_planner_intent_contract_with_mocked_gemini(question, order, phrase, monkeypatch):
     # This test verifies Gemini prompt/schema behavior, not deterministic routing.
     monkeypatch.delenv('SUS_DETERMINISTIC_PLANNER', raising=False)
-    expected = plan(order)
+    # Um planner que descartasse a vacina seria recusado pela cobertura.
+    expected = plan(order, **({"vaccine_text": "influenza"} if "influenza" in question else {}))
     llm = analyst(SimpleNamespace(parsed=expected.model_dump()))
     actual = llm.plan(question)
     assert actual == expected
@@ -284,18 +283,9 @@ def test_planner_text_fallback_and_clarification():
     assert actual.start_year is None and actual.end_year is None
 
 
-def test_answer_receives_only_sanitized_aggregates_and_no_free_user_text():
-    llm = analyst(SimpleNamespace(text="A variação mensal diminuiu; o volume ainda cresceu."))
-    p = plan(2, end_month=4)
-    result = execute_temporal(p, lambda _: source([10, 15, 18, 20]))
-    response = llm.answer("CPF 123.456.789-00 patient@example.com", p, result)
-    assert "volume ainda cresceu" in response
-    contents = str(llm.client.calls[0]["messages"])
-    assert "patient@example.com" not in contents and "123.456.789-00" not in contents
-    assert '"classification": "DERIVED"' in contents
-    assert '"observation_classification": "DIRECT"' in contents
-    assert '"value": -1' in contents
-    assert '"microdata_sent_to_llm": false' in contents
+def test_model_has_no_free_text_answer_path():
+    # SUS-06/07: calculated results are rendered by code; no method sends them to a generator.
+    assert not hasattr(OllamaAnalyst, "answer")
 
 
 
