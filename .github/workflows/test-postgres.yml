@@ -121,6 +121,9 @@ jobs:
       - name: Isolation, privileges and gateway
         run: bash scripts/ci/check_isolation.sh
 
+      - name: Resource limits and access
+        run: bash scripts/ci/check_limits.sh
+
       - name: Backup and restore
         run: bash scripts/ci/check_backup.sh
 

@@ -53,7 +53,7 @@ Abra <http://localhost:8501>. O Compose inicializa PostgreSQL e Ollama, aplica a
 
 ## Configuração
 
-`.env.example` contém os parâmetros de conexão, Ollama, DuckDB e RAG. `RAW_DATA_DIR` é a pasta do host montada em `/data/raw` no importador; `PARQUET_DATA_DIR` é compartilhada entre importador e aplicação; `DUCKDB_TEMP_DIRECTORY` aponta para arquivos temporários. `ETL_TRANSFORM_WORKERS` controla processos de transformação; `INGEST_MEMORY_LIMIT` limita o contêiner de ingestão. Os perfis PostgreSQL de migração, ingestão, histórico, indexação e leitura são separados; só o de migração é superusuário. `POSTGRES_HISTORY_ENABLED` e `ANALYTICAL_HISTORY_ENABLED` são opcionais.
+`.env.example` contém os parâmetros de conexão, Ollama, DuckDB e RAG. `RAW_DATA_DIR` é a pasta do host montada em `/data/raw` no importador; `PARQUET_DATA_DIR` é compartilhada entre importador e aplicação; `DUCKDB_TEMP_DIRECTORY` aponta para arquivos temporários. `ETL_TRANSFORM_WORKERS` controla processos de transformação; `INGEST_MEMORY_LIMIT` limita o contêiner de ingestão. Todo serviço tem teto de memória, CPU e processos; `APP_*`, `OLLAMA_*` e `POSTGRES_*` (`_MEMORY_LIMIT`, `_CPUS`) ajustam os principais, e `*_CPUS` não pode passar do número de núcleos da máquina. Os perfis PostgreSQL de migração, ingestão, histórico, indexação e leitura são separados; só o de migração é superusuário. `POSTGRES_HISTORY_ENABLED` e `ANALYTICAL_HISTORY_ENABLED` são opcionais.
 
 ## Fontes de dados
 

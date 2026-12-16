@@ -46,3 +46,9 @@ def test_resource_limits(compose):
     for service in ("app", "ingest-csv", "model-gateway"):
         svc = compose["services"][service]
         assert svc.get("mem_limit") and svc.get("cpus")
+
+
+def test_every_service_has_memory_cpu_and_process_limits(compose):
+    # One runaway service (a model load, a fork loop, a huge query) must not take the host.
+    for name, svc in compose["services"].items():
+        assert svc.get("mem_limit") and svc.get("cpus") and svc.get("pids_limit"), name
