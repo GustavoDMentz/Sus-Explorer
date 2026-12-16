@@ -112,9 +112,15 @@ def test_tags_list_only_the_pinned_models(gateway_url):
 
 
 def test_oversized_request_is_refused_before_parsing(gateway_url):
-    status, _ = call(gateway_url, "/api/chat", payload={"model": CHAT, "messages": [
-        {"role": "user", "content": "x" * 1_100_000}]})
+    # The gateway answers 413 and closes without reading the body; a client still
+    # sending may see the closed connection instead of the status. Both are refusals.
+    try:
+        status, _ = call(gateway_url, "/api/chat", payload={"model": CHAT, "messages": [
+            {"role": "user", "content": "x" * 1_100_000}]})
+    except (urllib.error.URLError, ConnectionError) as exc:
+        status = 413 if "pipe" in str(exc).casefold() or "reset" in str(exc).casefold() else exc
     assert status == 413
+    assert not [item for item in FakeOllama.received if item[0] == "POST"]
 
 
 def test_gateway_refuses_to_start_without_pinned_digest():
