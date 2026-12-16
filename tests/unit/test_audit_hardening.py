@@ -7,7 +7,7 @@ import duckdb
 import pytest
 
 from sus_explorer.data import csv_source
-from sus_explorer.data.parquet_store import published_path
+from sus_explorer.data.parquet_store import published_path, stat_signature
 from sus_explorer.data.persistence.ingest_parquet import _transform_chunk
 from sus_explorer.disclosure import apply
 from sus_explorer.duckdb_executor import DuckDBQueryExecutor, _connect
@@ -22,7 +22,7 @@ from sus_explorer.text_safety import strip_model_links, strip_remote_images
 def test_rejected_rows_keep_no_content():
     row = {"co_documento": "doc-1", "sg_uf_estabelecimento": "RS", "co_vacina": "x",
            "co_paciente": "SYNTH-PATIENT", "nu_cep_paciente": "90000"}
-    _, counts, _, rejected = _transform_chunk([(7, row)], frozenset({"RS"}))
+    _, counts, _, rejected, _ = _transform_chunk([(7, row)], frozenset({"RS"}))
     assert sum(counts.values()) == 1 and set(rejected[0]) == {"reason", "line", "record_sha256"}
     assert "SYNTH" not in json.dumps(rejected) and "90000" not in json.dumps(rejected)
 
@@ -65,17 +65,20 @@ def test_small_cells_cannot_be_recovered_from_one_breakdown(rows, total):
         len(hidden) >= 2 and data["total_after_filters"] - visible > len(hidden) * 4)
 
 
-def test_exact_age_is_widened_before_reading_data(monkeypatch):
+def test_exact_age_is_widened_before_reading_data(tmp_path, monkeypatch):
     seen = {}
 
     def scan(self, plan, *args):
         seen.update(age=(plan.age_min, plan.age_max))
         return {"doses": 10}
 
+    path = tmp_path / "ano=2026" / "mes=05" / "uf=RS" / "a.parquet"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"x")
     monkeypatch.setattr(DuckDBQueryExecutor, "_scan", scan)
     monkeypatch.setattr("sus_explorer.duckdb_executor.published_partitions", lambda **_: {
-        "ano=2026/mes=05/uf=RS": {"year": 2026, "month": 5, "uf": "RS",
-                                  "path": Path("/d/ano=2026/mes=05/uf=RS/a.parquet")}})
+        "ano=2026/mes=05/uf=RS": {"year": 2026, "month": 5, "uf": "RS", "path": path,
+                                  "signature": stat_signature(path)}})
     result = DuckDBQueryExecutor().execute(
         QueryPlan(operation="count", year=2026, month=5, uf="RS", age_min=37, age_max=37))
     assert seen["age"] == (35, 39) and result.provenance["age_filter"] == [35, 39]

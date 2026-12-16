@@ -11,7 +11,7 @@ from sus_explorer.service import SUSExplorer
 from sus_explorer.schemas import QueryPlan
 from copy import deepcopy
 from sus_explorer.rag import INSUFFICIENT_CONTEXT
-from sus_explorer.streamlit_views import render_result, render_document_sources
+from sus_explorer.streamlit_views import origin_label, render_result, render_document_sources
 from sus_explorer.streamlit_ui import install_app_shell, metric_card, query_loading, status_message
 from sus_explorer.availability import inspect_availability, published_partitions, LOCAL_ACQUIRED
 from sus_explorer.data.csv_source import UFS
@@ -421,10 +421,11 @@ if active_section == 'Fontes e diagnóstico':
         columns = st.columns(3)
         columns[0].write('**Fonte**')
         columns[0].write('Registros SI-PNI importados pelo operador' if executor == 'duckdb' else 'Origem não verificada')
+        columns[0].caption(origin_label(origin))
         columns[1].write('**Período**')
         columns[1].write(str(origin.get('period') or '—'))
         columns[2].write('**Cobertura dos dados**')
-        columns[2].write('Verificada' if not origin.get('missing_partitions') else 'Incompleta')
+        columns[2].write('Completa' if not origin.get('missing_partitions') else 'Incompleta')
         st.caption('Doses/registros representam eventos de vacinação, não indivíduos únicos ou cobertura vacinal.')
         if origin.get('missing_partitions'):
             st.warning('Há períodos sem registros completos; o resultado pode estar incompleto.')

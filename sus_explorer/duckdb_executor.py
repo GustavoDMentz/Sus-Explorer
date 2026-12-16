@@ -9,10 +9,12 @@ import threading
 import time
 from contextlib import contextmanager
 from functools import lru_cache
+from pathlib import Path
 
 import duckdb
 
 from .data.csv_source import UFS
+from .data.parquet_store import stat_signature
 from .data.persistence.database import connect_reader
 from .availability import published_partitions
 from .query_result import QueryResult, months, require_ready_plan
@@ -33,8 +35,6 @@ GROUP = {
 }
 
 
-INTEGRITY_WARNING = ('Parte das partições foi publicada sem hash de integridade; '
-                     'reimporte a competência para que o conteúdo passe a ser verificado.')
 TERMINOLOGY_WARNING = ('A terminologia oficial está indisponível; o filtro de vacina usou apenas '
                        'o texto presente nos registros.')
 
@@ -105,8 +105,17 @@ def _source_provenance(used: list[dict]) -> dict:
     sources = {item.get('source_sha256') for item in used}
     combined = sorted((item['year'], item['month'], item['uf'], item.get('source_sha256') or '',
                        item.get('parquet_sha256') or '') for item in used)
+    origins = sorted({item.get('source_origin') or 'operator_declared' for item in used})
     result = {'source_metadata_sha256': hashlib.sha256(json.dumps(combined).encode()).hexdigest(),
-              'integrity_unverified_partitions': sum(1 for item in used if not item.get('parquet_sha256'))}
+              'local_integrity': 'parquet_sha256_verified',
+              # The weakest origin among the partitions read describes the whole result.
+              'source_origin': next((o for o in ('operator_declared', 'operator_sha256', 'official_metadata')
+                                     if o in origins), 'operator_declared'),
+              'partition_sources': [{'partition': f"ano={item['year']}/mes={item['month']:02d}/uf={item['uf']}",
+                                     'source_sha256': item.get('source_sha256'),
+                                     'parquet_sha256': item.get('parquet_sha256'),
+                                     'source_origin': item.get('source_origin') or 'operator_declared'}
+                                    for item in sorted(used, key=lambda i: (i['year'], i['month'], i['uf']))]}
     if len(sources) == 1 and next(iter(sources)):
         result['source_sha256'] = next(iter(sources))
     return result
@@ -158,6 +167,9 @@ class DuckDBQueryExecutor:
         by_path = {str(item['path']): item for item in published.values()}
         with _query_slot():
             data = self._scan(plan, paths, available, periods, missing, files, application, notices)
+        # The digest was checked before the scan; refuse if a file changed meanwhile.
+        if any(stat_signature(Path(path)) != by_path[path]['signature'] for path in paths):
+            raise RuntimeError('Partição Parquet alterada durante a consulta')
         suppressed = disclosure.apply(plan.operation, data, self.min_cell_count)
         if suppressed:
             notices.append(disclosure.SUPPRESSION_WARNING.format(k=self.min_cell_count))
@@ -171,8 +183,6 @@ class DuckDBQueryExecutor:
                       'disclosure_control': {'min_cell_count': self.min_cell_count, 'suppressed_cells': suppressed,
                                              'age_band_years': disclosure.AGE_BAND_YEARS},
                       **_source_provenance([by_path[path] for path in paths])}
-        if provenance['integrity_unverified_partitions']:
-            notices.append(INTEGRITY_WARNING)
         if missing:
             notices.insert(0, 'Algumas partições mensais não estavam disponíveis: ' + ', '.join(missing))
         return QueryResult(plan.operation, data, provenance, notices)

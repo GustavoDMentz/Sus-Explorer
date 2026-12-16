@@ -5,6 +5,7 @@ import logging
 import os
 import shutil
 import uuid
+import re
 from functools import lru_cache
 from pathlib import Path, PureWindowsPath
 
@@ -15,6 +16,9 @@ import pyarrow.parquet as pq
 from .csv_source import hash_file
 from .persistence.immunization_transform import project
 from .persistence.payload_policy import allowed_columns
+
+
+_HEX64 = re.compile(r"[0-9a-f]{64}")
 
 
 def root(*, create: bool = True) -> Path:
@@ -53,20 +57,26 @@ def published_path(metadata: dict) -> Path | None:
     expected_bytes = metadata.get("parquet_bytes")
     if isinstance(expected_bytes, int) and candidate.stat().st_size != expected_bytes:
         return None
+    # Fail closed: a publication without its own digest has no proof of integrity.
+    # A digest computed now would only describe the file as it is now.
     expected_sha256 = metadata.get("parquet_sha256")
-    if expected_sha256 is not None:
-        stat = candidate.stat()
-        if _digest(str(candidate), stat.st_ino, stat.st_size,
-                   stat.st_mtime_ns, stat.st_ctime_ns) != expected_sha256:
-            logging.getLogger(__name__).error(
-                "parquet_integrity_mismatch partition=%s", label)
-            return None
+    if not (isinstance(expected_sha256, str) and _HEX64.fullmatch(expected_sha256)):
+        return None
+    if _digest(str(candidate), *stat_signature(candidate)) != expected_sha256:
+        logging.getLogger(__name__).error("parquet_integrity_mismatch partition=%s", label)
+        return None
     return candidate
+
+
+def stat_signature(path: Path) -> tuple[int, int, int, int]:
+    """Changes whenever the file is replaced or written (ctime cannot be set back)."""
+    stat = path.stat()
+    return stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
 @lru_cache(maxsize=4096)
 def _digest(path: str, _inode: int, _size: int, _mtime_ns: int, _ctime_ns: int) -> str:
-    """SHA-256 of a published file, recomputed only when the file itself changes."""
+    """SHA-256 of a published file, recomputed only when its stat signature changes."""
     return hash_file(Path(path))
 
 

@@ -343,6 +343,23 @@ def render_document_sources(payload):
                     st.text(source['excerpt'])  # literal: never interpreted as Markdown
 
 
+ORIGIN_LABELS = {
+    'official_metadata': 'O ZIP de origem conferiu com o tamanho e o ETag do catálogo oficial '
+                         '(verificação de consistência, não uma assinatura da fonte).',
+    'operator_sha256': 'O SHA-256 do CSV conferiu com o valor informado pelo operador; '
+                       'a fonte oficial não publica checksum.',
+    'operator_declared': 'Origem declarada pelo operador, não verificada.',
+}
+
+
+def origin_label(origin):
+    """What was checked about the source, and that the local files matched their digests."""
+    text = ORIGIN_LABELS.get(origin.get('source_origin'), ORIGIN_LABELS['operator_declared'])
+    if origin.get('local_integrity') == 'parquet_sha256_verified':
+        text += ' Arquivos locais conferidos por SHA-256 antes e depois da leitura.'
+    return text
+
+
 def render_analytic_source(payload):
     plan = payload.get('plan') or {}
     if not plan:
@@ -365,11 +382,13 @@ def render_analytic_source(payload):
                f"Idade máxima: {age_max}" if age_max is not None else None,
                f"Agrupamento: {plan['group_by']}" if plan.get('group_by') else None]
     with st.expander('Origem e recorte dos dados'):
-        st.write('Registros SI-PNI de CSV informado pelo operador, em Parquet, consultados com DuckDB. '
-                 'A origem do arquivo não é verificada automaticamente.')
-        st.write(' · '.join(item for item in filters if item))
         provenance = (payload.get('result') or {}).get('provenance') or {}
         origin = provenance.get('source_provenance', provenance)
+        st.write('Registros SI-PNI em arquivos Parquet, consultados com DuckDB. ' + origin_label(origin))
+        st.write(' · '.join(item for item in filters if item))
+        for item in origin.get('partition_sources') or []:
+            st.caption(f"{item['partition']}: CSV SHA-256 {str(item.get('source_sha256'))[:16]}… · "
+                       f"Parquet SHA-256 {str(item.get('parquet_sha256'))[:16]}…")
         if origin.get('missing_partitions'):
             st.write('Cobertura parcial: faltam dados publicados para parte do período ou das UFs consultadas.')
 

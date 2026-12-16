@@ -65,7 +65,20 @@ def _open_private(path: Path):
     return os.fdopen(descriptor, "wb")
 
 
-def _transform_chunk(rows: list[tuple[int, dict]], selected: frozenset[str]):
+def _competence_end(year: int, month: int) -> str:
+    """First day after the competence month, ISO formatted."""
+    return f"{year + (month == 12):04d}-{month % 12 + 1:02d}-01"
+
+
+def _transform_chunk(rows: list[tuple[int, dict]], selected: frozenset[str],
+                     competence: tuple[str, str] | None = None):
+    """``competence`` is (first day, first day after) of the competence month.
+
+    A file of month M holds doses applied in M and late records of earlier months,
+    never doses applied after M: such rows are rejected, and the caller checks that
+    the file has records applied in M at all.
+    """
+    in_month = 0
     result = []
     rejected = Counter()
     rejected_rows = []
@@ -87,17 +100,25 @@ def _transform_chunk(rows: list[tuple[int, dict]], selected: frozenset[str]):
                 rejected[str(exc)] += 1
                 rejected_rows.append(_rejection(str(exc), line, row))
                 continue
+            applied = (values.get("dt_vacina") or "")[:10]
+            if competence and applied >= competence[1]:
+                reason = "dt_vacina posterior à competência"
+                rejected[reason] += 1
+                rejected_rows.append(_rejection(reason, line, row))
+                continue
+            in_month += bool(competence and applied >= competence[0])
             result.append((uf, values))
         else:
             out_of_scope += 1
-    return result, rejected, out_of_scope, rejected_rows
+    return result, rejected, out_of_scope, rejected_rows, in_month
 
 
 def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], resource_id: str,
                         connection=None, progress=None, source_sha256: str | None = None,
                         batch_size: int = 1000, force: bool = False,
                         require_nonempty: bool = False,
-                        source_origin: str = "operator_declared") -> dict[str, dict]:
+                        source_origin: str = "operator_declared",
+                        source_verification: dict | None = None) -> dict[str, dict]:
     selected = sorted(set(ufs))
     if (not selected or any(uf not in UFS for uf in selected) or
             type(year) is not int or not 2020 <= year <= 2100 or
@@ -163,9 +184,13 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
         rejection_work = rejection_dir / f".{period}-{uuid.uuid4()}.jsonl.gz"
         rejection_path = rejection_dir / f"{period}-{uuid.uuid4()}.jsonl.gz"
 
+        competence = (f"{year:04d}-{month:02d}-01", _competence_end(year, month))
+        in_month = 0
+
         def consume(transformed, rejection_stream):
-            nonlocal out_of_scope
-            accepted, errors, skipped, invalid = transformed
+            nonlocal out_of_scope, in_month
+            accepted, errors, skipped, invalid, applied_in_month = transformed
+            in_month += applied_in_month
             rejected.update(errors)
             out_of_scope += skipped
             for entry in invalid:
@@ -193,7 +218,7 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
                         rejection_stream.write(json.dumps(
                             _rejection("extra_columns", reader.line_num, row), ensure_ascii=False) + "\n")
                         continue
-                    consume(_transform_chunk([(reader.line_num, row)], selected_writers), rejection_stream)
+                    consume(_transform_chunk([(reader.line_num, row)], selected_writers, competence), rejection_stream)
                     if progress and source_lines % 10000 == 0:
                         progress(source_lines)
             else:
@@ -209,20 +234,23 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
                             continue
                         chunk.append((reader.line_num, row))
                         if len(chunk) == 2000:
-                            pending.append(pool.submit(_transform_chunk, chunk, selected_writers))
+                            pending.append(pool.submit(_transform_chunk, chunk, selected_writers, competence))
                             chunk = []
                             if len(pending) >= workers * 2:
                                 consume(pending.popleft().result(), rejection_stream)
                         if progress and source_lines % 10000 == 0:
                             progress(source_lines)
                     if chunk:
-                        pending.append(pool.submit(_transform_chunk, chunk, selected_writers))
+                        pending.append(pool.submit(_transform_chunk, chunk, selected_writers, competence))
                     while pending:
                         consume(pending.popleft().result(), rejection_stream)
         for uf, writer in writers.items():
             writer.write(buffers[uf])
         if source_lines != sum(seen.values()) + sum(rejected.values()) + out_of_scope:
             raise RuntimeError("Reconciliação das linhas do CSV inválida")
+        if sum(seen.values()) and not in_month:
+            raise ValueError("Nenhum registro aplicado na competência informada; "
+                             "o arquivo não corresponde a ela")
         if require_nonempty and any(count == 0 for count in seen.values()):
             raise ValueError("CSV não contém registros para todas as UFs selecionadas")
         if hash_file(path) != digest:
@@ -241,6 +269,8 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
                 metadata = {"partition": partition, "source_sha256": digest,
                             "storage": "parquet", "schema_version": 1,
                             "source_origin": source_origin,
+                            "source_verification": source_verification or {"method": "none"},
+                            "competence_rows_applied_in_month": in_month,
                             "source_filename": path.name,
                             "source_csv_rows": source_lines,
                             "source_rejected_rows": sum(rejected.values()),

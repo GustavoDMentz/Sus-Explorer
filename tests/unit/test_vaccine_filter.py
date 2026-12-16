@@ -3,6 +3,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from sus_explorer.data.csv_source import hash_file
 from sus_explorer.data.parquet_store import SCHEMA, normalized
 from sus_explorer.duckdb_executor import DuckDBQueryExecutor
 from sus_explorer.schemas import QueryPlan
@@ -39,7 +40,7 @@ def test_vaccine_and_sex_filters_use_published_local_partition(tmp_path, monkeyp
     pq.write_table(pa.Table.from_pylist(records, schema=SCHEMA), path)
     metadata = {"partition": "ano=2026/mes=11/uf=RS", "storage": "parquet",
                 "source_rows": 12, "parquet_rows": 12, "parquet_path": str(path),
-                "parquet_bytes": path.stat().st_size}
+                "parquet_bytes": path.stat().st_size, "parquet_sha256": hash_file(path)}
     monkeypatch.setattr("sus_explorer.duckdb_executor.connect_reader",
                         lambda: Reader([{"metadata": metadata, "status": "SUCCESS", "finished_at": None,
                                  "records_received": 12, "records_inserted": 12}]))
