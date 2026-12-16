@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import gzip
+import hashlib
 import json
 import uuid
 from collections import Counter, deque
@@ -12,7 +13,7 @@ from pathlib import Path
 from .database import connect_ingest
 from ..csv_source import UFS, hash_file, open_reader
 from .repositories import IngestionRunRepository
-from ..parquet_store import PartitionWriter, normalized, root
+from ..parquet_store import PartitionWriter, normalized, published_path, root
 
 
 def _source_tail(path: Path) -> tuple[int | None, bytes, int]:
@@ -52,27 +53,39 @@ def _source_tail(path: Path) -> tuple[int | None, bytes, int]:
         raise ValueError("CSV sem linha completa")
 
 
-def _transform_chunk(rows: list[dict], selected: frozenset[str]):
+def _rejection(reason: str, line: int, row: dict) -> dict:
+    """What is kept about a rejected row: enough to find it in the source, no content."""
+    key = row.get("co_documento")
+    return {"reason": reason, "line": line,
+            "record_sha256": hashlib.sha256(key.encode("utf-8")).hexdigest() if key else None}
+
+
+def _open_private(path: Path):
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    return os.fdopen(descriptor, "wb")
+
+
+def _transform_chunk(rows: list[tuple[int, dict]], selected: frozenset[str]):
     result = []
     rejected = Counter()
     rejected_rows = []
     out_of_scope = 0
-    for row in rows:
+    for line, row in rows:
         uf = row.get("sg_uf_estabelecimento")
         if not uf:
             rejected["missing_uf"] += 1
-            rejected_rows.append(("missing_uf", row))
+            rejected_rows.append(_rejection("missing_uf", line, row))
             continue
         if uf not in UFS:
             rejected["invalid_uf"] += 1
-            rejected_rows.append(("invalid_uf", row))
+            rejected_rows.append(_rejection("invalid_uf", line, row))
             continue
         if uf in selected:
             try:
                 values = normalized(row, uf)
             except ValueError as exc:
                 rejected[str(exc)] += 1
-                rejected_rows.append((str(exc), row))
+                rejected_rows.append(_rejection(str(exc), line, row))
                 continue
             result.append((uf, values))
         else:
@@ -83,7 +96,8 @@ def _transform_chunk(rows: list[dict], selected: frozenset[str]):
 def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], resource_id: str,
                         connection=None, progress=None, source_sha256: str | None = None,
                         batch_size: int = 1000, force: bool = False,
-                        require_nonempty: bool = False) -> dict[str, dict]:
+                        require_nonempty: bool = False,
+                        source_origin: str = "operator_declared") -> dict[str, dict]:
     selected = sorted(set(ufs))
     if (not selected or any(uf not in UFS for uf in selected) or
             type(year) is not int or not 2020 <= year <= 2100 or
@@ -125,9 +139,10 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
                     WHERE source='opendatasus-csv' AND resource_type='immunization'
                       AND source_resource_id=%s ORDER BY id DESC LIMIT 1""", (resource,)).fetchone()
             metadata = (latest or {}).get("metadata") or {}
-            published = metadata.get("parquet_path")
+            # A publication without its own hash, or that no longer matches it,
+            # is rebuilt instead of reused.
             if (not force and latest and latest["status"] == "SUCCESS" and metadata.get("source_sha256") == digest
-                    and published and Path(published).is_file()):
+                    and metadata.get("parquet_sha256") and published_path(metadata) is not None):
                 result[uf] = latest
                 continue
             writer = PartitionWriter(year, month, uf)
@@ -144,7 +159,7 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
         selected_writers = frozenset(writers)
         period = f"{year:04d}-{month:02d}"
         rejection_dir = root() / ".rejected"
-        rejection_dir.mkdir(parents=True, exist_ok=True)
+        rejection_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         rejection_work = rejection_dir / f".{period}-{uuid.uuid4()}.jsonl.gz"
         rejection_path = rejection_dir / f"{period}-{uuid.uuid4()}.jsonl.gz"
 
@@ -153,8 +168,8 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
             accepted, errors, skipped, invalid = transformed
             rejected.update(errors)
             out_of_scope += skipped
-            for reason, row in invalid:
-                rejection_stream.write(json.dumps({"reason": reason, "row": row}, ensure_ascii=False) + "\n")
+            for entry in invalid:
+                rejection_stream.write(json.dumps(entry, ensure_ascii=False) + "\n")
             for uf, values in accepted:
                 buffers[uf].append(values)
                 seen[uf] += 1
@@ -162,19 +177,23 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
                     writers[uf].write(buffers[uf])
                     buffers[uf].clear()
 
-        with gzip.open(rejection_work, "wt", encoding="utf-8") as rejection_stream, open_reader(path, end_offset=valid_end) as reader:
+        with _open_private(rejection_work) as raw_stream, \
+                gzip.open(raw_stream, "wt", encoding="utf-8") as rejection_stream, \
+                open_reader(path, end_offset=valid_end) as reader:
             if partial_tail:
                 rejection_stream.write(json.dumps({"reason": "truncated_final_row",
-                                                   "row_fragment": partial_tail.decode("latin-1"),
-                                                   "trailing_nul_bytes": padding_bytes}, ensure_ascii=False) + "\n")
+                                                   "fragment_bytes": len(partial_tail),
+                                                   "fragment_sha256": hashlib.sha256(partial_tail).hexdigest(),
+                                                   "trailing_nul_bytes": padding_bytes}) + "\n")
             if workers == 1:
                 for row in reader:
                     source_lines += 1
                     if None in row:
                         rejected["extra_columns"] += 1
-                        rejection_stream.write(json.dumps({"reason": "extra_columns", "row": row}, ensure_ascii=False) + "\n")
+                        rejection_stream.write(json.dumps(
+                            _rejection("extra_columns", reader.line_num, row), ensure_ascii=False) + "\n")
                         continue
-                    consume(_transform_chunk([row], selected_writers), rejection_stream)
+                    consume(_transform_chunk([(reader.line_num, row)], selected_writers), rejection_stream)
                     if progress and source_lines % 10000 == 0:
                         progress(source_lines)
             else:
@@ -185,9 +204,10 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
                         source_lines += 1
                         if None in row:
                             rejected["extra_columns"] += 1
-                            rejection_stream.write(json.dumps({"reason": "extra_columns", "row": row}, ensure_ascii=False) + "\n")
+                            rejection_stream.write(json.dumps(
+                                _rejection("extra_columns", reader.line_num, row), ensure_ascii=False) + "\n")
                             continue
-                        chunk.append(row)
+                        chunk.append((reader.line_num, row))
                         if len(chunk) == 2000:
                             pending.append(pool.submit(_transform_chunk, chunk, selected_writers))
                             chunk = []
@@ -220,6 +240,7 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
                 resource = f"{resource_id}/{partition}"
                 metadata = {"partition": partition, "source_sha256": digest,
                             "storage": "parquet", "schema_version": 1,
+                            "source_origin": source_origin,
                             "source_filename": path.name,
                             "source_csv_rows": source_lines,
                             "source_rejected_rows": sum(rejected.values()),

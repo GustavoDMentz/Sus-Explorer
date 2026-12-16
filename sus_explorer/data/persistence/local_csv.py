@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 
-from ..csv_source import UFS
+from ..csv_source import UFS, hash_file
 from .ingest_parquet import ingest_parquet_many
 
 
@@ -24,6 +24,7 @@ def catalog_entry(catalog: Path, year: int, month: int) -> dict:
 
 def import_local_csv(*, catalog: Path, year: int, month: int, ufs: list[str],
                      csv_path: Path | None = None, force: bool = False,
+                     expected_sha256: str | None = None,
                      importer=ingest_parquet_many) -> dict[str, dict]:
     if not 2020 <= year <= 2100 or not 1 <= month <= 12:
         raise ValueError("Competência inválida")
@@ -36,8 +37,17 @@ def import_local_csv(*, catalog: Path, year: int, month: int, ufs: list[str],
     source = source.resolve(strict=True)
     if not source.is_file() or source.suffix.lower() != ".csv" or source.stat().st_size == 0:
         raise ValueError("Fonte local deve ser um CSV regular e não vazio")
+    # The catalogue identifies the resource, not the file: without a digest from
+    # the operator, the origin stays "declared" and the interface says so.
+    verification = {}
+    if expected_sha256 is not None:
+        digest = hash_file(source)
+        if digest != expected_sha256.strip().lower():
+            raise ValueError("SHA-256 do CSV difere do informado em --expected-sha256")
+        verification = {"source_sha256": digest, "source_origin": "operator_verified_sha256"}
     return importer(source, year=year, month=month, ufs=selected,
-                    resource_id=entry["resource_id"], force=force, require_nonempty=True)
+                    resource_id=entry["resource_id"], force=force, require_nonempty=True,
+                    **verification)
 
 
 def main(argv=None) -> int:
@@ -49,9 +59,12 @@ def main(argv=None) -> int:
     parser.add_argument("--ufs", nargs="+", required=True)
     parser.add_argument("--file", type=Path, help="CSV local; padrão: RAW_DATA_DIR/vaccination/AAAA/MM/AAAA-MM.csv")
     parser.add_argument("--force", action="store_true", help="Reprocessar mesmo SHA-256 após revisão explícita")
+    parser.add_argument("--expected-sha256",
+                        help="SHA-256 do CSV obtido por canal próprio; a importação falha se divergir")
     args = parser.parse_args(argv)
     results = import_local_csv(catalog=args.catalog, year=args.year, month=args.month,
-                               ufs=args.ufs, csv_path=args.file, force=args.force)
+                               ufs=args.ufs, csv_path=args.file, force=args.force,
+                               expected_sha256=args.expected_sha256)
     print(json.dumps({uf: {"ingestion_run_id": row["id"], "status": row["status"],
                            "records_received": row["records_received"]}
                       for uf, row in results.items()}, ensure_ascii=False, indent=2))

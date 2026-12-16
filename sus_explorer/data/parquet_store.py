@@ -1,15 +1,18 @@
 """Direct ZIP-to-Parquet SI-PNI persistence; PostgreSQL receives metadata only."""
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import uuid
+from functools import lru_cache
 from pathlib import Path, PureWindowsPath
 
 import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from .csv_source import hash_file
 from .persistence.immunization_transform import project
 from .persistence.payload_policy import allowed_columns
 
@@ -50,7 +53,21 @@ def published_path(metadata: dict) -> Path | None:
     expected_bytes = metadata.get("parquet_bytes")
     if isinstance(expected_bytes, int) and candidate.stat().st_size != expected_bytes:
         return None
+    expected_sha256 = metadata.get("parquet_sha256")
+    if expected_sha256 is not None:
+        stat = candidate.stat()
+        if _digest(str(candidate), stat.st_ino, stat.st_size,
+                   stat.st_mtime_ns, stat.st_ctime_ns) != expected_sha256:
+            logging.getLogger(__name__).error(
+                "parquet_integrity_mismatch partition=%s", label)
+            return None
     return candidate
+
+
+@lru_cache(maxsize=4096)
+def _digest(path: str, _inode: int, _size: int, _mtime_ns: int, _ctime_ns: int) -> str:
+    """SHA-256 of a published file, recomputed only when the file itself changes."""
+    return hash_file(Path(path))
 
 
 def schema() -> pa.Schema:
@@ -76,7 +93,7 @@ class PartitionWriter:
     def __init__(self, year: int, month: int, uf: str):
         self.year, self.month, self.uf = year, month, uf
         self.work = root() / ".work" / str(uuid.uuid4())
-        self.work.mkdir(parents=True)
+        self.work.mkdir(parents=True, mode=0o700)
         self.raw = self.work / "raw.parquet"
         self.writer = pq.ParquetWriter(self.raw, SCHEMA, compression="zstd")
         self.final = root(create=False) / f"ano={year:04d}" / f"mes={month:02d}" / f"uf={uf}" / f"{uuid.uuid4()}.parquet"
@@ -113,10 +130,12 @@ class PartitionWriter:
         self.final.parent.mkdir(parents=True, exist_ok=True)
         os.replace(temporary, self.final)
         size = self.final.stat().st_size
+        digest = hash_file(self.final)
         shutil.rmtree(self.work, ignore_errors=True)
         return {"source_rows": self.source_rows, "parquet_rows": int(rows),
                 "duplicates_removed": self.source_rows - int(rows),
-                "parquet_path": str(self.final), "parquet_bytes": size}
+                "parquet_path": str(self.final), "parquet_bytes": size,
+                "parquet_sha256": digest}
 
     def abort(self) -> None:
         try:

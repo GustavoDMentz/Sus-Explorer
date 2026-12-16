@@ -62,7 +62,9 @@ def published_partitions(*, connect_db, labels: list[str] | None = None) -> dict
             continue
         published[label] = {"year": year, "month": month, "uf": uf,
                             "rows": record["records_inserted"],
-                            "path": path, "finished_at": record["finished_at"]}
+                            "path": path, "finished_at": record["finished_at"],
+                            "source_sha256": metadata.get("source_sha256"),
+                            "parquet_sha256": metadata.get("parquet_sha256")}
     logger.info("parquet_publications_recognized count=%s competences=%s",
                 len(published), len({(p["year"], p["month"]) for p in published.values()}))
     return published
