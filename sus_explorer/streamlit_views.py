@@ -403,14 +403,14 @@ def render_result(payload, question='', comparison_executor=None):
     data = result.get('data', {})
     plan = payload.get('plan') or {}
     if operation == 'count':
-        answer = (count_answer(plan, data) if plan.get('operation') == 'count'
+        answer = (count_answer(plan, data, result.get('provenance')) if plan.get('operation') == 'count'
                   and payload.get('intent') != 'hybrid' else payload.get('answer') or 'Resultado indisponível.')
         st.markdown(strip_remote_images(answer))
     elif operation == 'group' and data.get('rows'):
         rows = data['rows']
         labels = [str(row.get('official_display') or row.get('value') or row.get('code') or row.get('display') or '—') for row in rows]
         frame = pd.DataFrame({'Grupo': labels, 'Registros de vacinação': [chart_number(row['count']) for row in rows]})
-        answer = (group_answer(plan, data) if plan.get('operation') == 'group'
+        answer = (group_answer(plan, data, result.get('provenance')) if plan.get('operation') == 'group'
                   and payload.get('intent') != 'hybrid' else payload.get('answer'))
         if answer:
             st.markdown(strip_remote_images(answer))

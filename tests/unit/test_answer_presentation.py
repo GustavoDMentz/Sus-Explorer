@@ -8,7 +8,9 @@ def test_count_uses_natural_period_location_and_brazilian_number():
     plan = {'operation': 'count', 'year': 2026, 'month': 11, 'uf': 'RS'}
     assert count_answer(plan, {'doses': 550083}) == (
         'Em novembro de 2026, Rio Grande do Sul contabilizou '
-        '**550.083 registros de vacinação**.')
+        '**550.083 registros de vacinação**.\n\n'
+        'Recorte calculado: Rio Grande do Sul; vacina: todas; sexo: todos; idade: todas; '
+        'base: competência de publicação.')
     assert number('1234.50') == '1.234,50'
 
 

@@ -187,3 +187,20 @@ def test_questions_are_limited_per_minute(monkeypatch):
     start = 1_000_000.0
     assert [allow_query(now=start + i) for i in range(3)] == [True, True, False]
     assert allow_query(now=start + 61)
+
+
+def test_operational_logs_rotate_and_expire(tmp_path, monkeypatch):
+    import os
+    from sus_explorer import operational_logging as logging_module
+    monkeypatch.setattr(logging_module, "MAX_LOG_BYTES", 300)
+    logger = logging_module.JsonlRunLogger("teste", log_root=tmp_path)
+    for i in range(20):
+        logger.event("evento", detail="x" * 50)
+    assert logger.path.with_name(logger.path.name + ".1").exists()
+    assert logger.path.stat().st_size <= 600
+    old = tmp_path / "antigo.jsonl"
+    old.write_text("{}")
+    os.utime(old, (0, 0))
+    monkeypatch.setenv("SUS_LOG_RETENTION_DAYS", "30")
+    logging_module.JsonlRunLogger("outro", log_root=tmp_path)
+    assert not old.exists()

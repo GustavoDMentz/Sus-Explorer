@@ -110,3 +110,12 @@ def test_model_output_with_unknown_field_is_refused():
                                  "dose_number": 2})
     with pytest.raises(ValueError):
         analyst.plan("Quantas segundas doses no RS em 2026?")
+
+
+def test_answer_states_every_dimension_of_the_computed_cut():
+    from sus_explorer.answer_format import count_answer
+    text = count_answer({"operation": "count", "uf": "RS", "year": 2026, "month": 5,
+                         "municipality_code": CANOAS},
+                        {"doses": 40}, {"age_filter": [35, 39]})
+    assert "vacina: todas" in text and "sexo: todos" in text and "idade: 35 a 39 anos" in text
+    assert f"município IBGE {CANOAS}" in text and "competência de publicação" in text
