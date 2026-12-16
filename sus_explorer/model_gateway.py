@@ -62,7 +62,8 @@ class Gateway:
         request = urllib.request.Request(self.upstream + path, data=body, method=method,
                                          headers={"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:  # nosec B310: fixed internal URL
+            # Fixed http URL of the internal Ollama service, never user input.
+            with urllib.request.urlopen(request, timeout=timeout) as response:  # nosec B310
                 data = response.read(MAX_RESPONSE_BYTES + 1)
                 status = response.status
         except urllib.error.HTTPError as exc:
@@ -196,7 +197,8 @@ def main() -> None:
                       os.environ.get("OLLAMA_CHAT_MODEL", "qwen3:4b-instruct-2507-q4_K_M"),
                       os.environ.get("OLLAMA_EMBEDDING_MODEL", "qwen3-embedding:0.6b"),
                       timeout=float(os.environ.get("GATEWAY_UPSTREAM_TIMEOUT", "300")))
-    serve(gateway, os.environ.get("GATEWAY_BIND", "0.0.0.0"),  # nosec B104: internal network only
+    # Listens inside its container on an internal-only network.
+    serve(gateway, os.environ.get("GATEWAY_BIND", "0.0.0.0"),  # nosec B104
           int(os.environ.get("GATEWAY_PORT", "11435"))).serve_forever()
 
 

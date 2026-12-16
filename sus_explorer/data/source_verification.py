@@ -21,6 +21,7 @@ OFFICIAL_METADATA = "official_metadata"
 _ETAG = re.compile(r'^"?([0-9a-f]{32})(?:-(\d{1,5}))?"?$')
 _MIB = 1024 * 1024
 # Part sizes used by common S3 uploaders; the part count in the ETag narrows them down.
+# MD5 only reproduces the S3 ETag; it protects nothing (usedforsecurity=False).
 _PART_SIZES = (5, 8, 15, 16, 32, 50, 64, 100, 128, 256, 512)
 
 
@@ -38,20 +39,20 @@ def etag_matches(path: Path, etag: str) -> bool:
         if math.ceil(size / part) != count:
             continue
         digests = _md5(path, part)
-        if hashlib.md5(b"".join(bytes.fromhex(d) for d in digests)).hexdigest() == expected:
+        if hashlib.md5(b"".join(bytes.fromhex(d) for d in digests), usedforsecurity=False).hexdigest() == expected:
             return True
     return False
 
 
 def _md5(path: Path, part: int | None) -> list[str]:
-    digests, current, filled = [], hashlib.md5(), 0
+    digests, current, filled = [], hashlib.md5(usedforsecurity=False), 0
     with path.open("rb") as stream:
         while block := stream.read(_MIB):
             current.update(block)
             filled += len(block)
             if part and filled >= part:
                 digests.append(current.hexdigest())
-                current, filled = hashlib.md5(), 0
+                current, filled = hashlib.md5(usedforsecurity=False), 0
     if filled or not digests:
         digests.append(current.hexdigest())
     return digests

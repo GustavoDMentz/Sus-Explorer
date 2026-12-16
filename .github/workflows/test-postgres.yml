@@ -1,4 +1,4 @@
-name: Test PostgreSQL foundation
+name: Testes e segurança
 
 on:
   pull_request:
@@ -10,8 +10,10 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  tests:
+    name: Testes e integração PostgreSQL 17
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     services:
       postgres:
         image: pgvector/pgvector:0.8.7-pg17@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
@@ -49,5 +51,79 @@ jobs:
       - name: Install dependencies
         run: python -m pip install --require-hashes -r requirements-lock.txt
 
-      - name: Run unit and PostgreSQL integration tests
-        run: python -m pytest tests -q
+      - name: Run unit and PostgreSQL integration tests (no test may be skipped)
+        run: |
+          python -m pytest tests -q -rs | tee pytest.log
+          ! grep -q "^SKIPPED" pytest.log
+
+  security:
+    name: Segurança de dependências e código
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install audit tools (locked by hash)
+        run: python -m pip install --require-hashes -r requirements-ci-tools.txt
+
+      - name: Known vulnerabilities in the locked dependencies
+        run: pip-audit -r requirements-lock.txt --require-hashes --disable-pip --strict
+
+      - name: Static analysis (high severity fails)
+        run: bandit -q -r sus_explorer app.py scripts -lll
+
+  containers:
+    name: Contêineres, isolamento e backup
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Disposable configuration
+        run: |
+          for name in POSTGRES_PASSWORD POSTGRES_MIGRATOR_PASSWORD POSTGRES_INGEST_PASSWORD \
+                      POSTGRES_HISTORY_PASSWORD POSTGRES_INDEXER_PASSWORD POSTGRES_READER_PASSWORD; do
+            echo "$name=$(openssl rand -hex 16)" >> .env
+          done
+          echo "APP_UID=$(id -u)" >> .env
+          echo "APP_GID=$(id -g)" >> .env
+          mkdir -p data/raw data/parquet data/staging/duckdb-tmp
+
+      - name: Validate Compose files
+        run: |
+          docker compose config --quiet
+          docker compose -f compose.yaml -f compose.dev.yaml config --quiet
+
+      - name: Build image (installs the hashed lock)
+        run: docker compose build app
+
+      - name: Scan image for known vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: sus-explorer-app
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Start database and model server, apply migrations
+        run: |
+          docker compose up -d postgres ollama
+          docker compose run --rm migrate
+
+      - name: Isolation, privileges and gateway
+        run: bash scripts/ci/check_isolation.sh
+
+      - name: Backup and restore
+        run: bash scripts/ci/check_backup.sh
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v
