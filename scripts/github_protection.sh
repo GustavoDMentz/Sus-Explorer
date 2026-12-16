@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Repository controls that only an administrator of the GitHub repository can set.
+# The branch only accepts commits that passed every check, with no exception for
+# administrators. A second person's approval is deliberately not required.
 #   scripts/github_protection.sh            shows the exact API calls (nothing changes)
 #   scripts/github_protection.sh --verify   reads the current state; exit 1 if anything is missing
 #   scripts/github_protection.sh --apply    applies them (requires admin on the repository)
@@ -15,7 +17,7 @@ checks='["Testes e integração PostgreSQL 17","Segurança de dependências e c�
 protection=$(cat <<JSON
 {"required_status_checks": {"strict": true, "contexts": $checks},
  "enforce_admins": true,
- "required_pull_request_reviews": {"required_approving_review_count": 1, "dismiss_stale_reviews": true},
+ "required_pull_request_reviews": null,
  "required_conversation_resolution": true,
  "restrictions": null, "allow_force_pushes": false, "allow_deletions": false}
 JSON
@@ -33,7 +35,6 @@ if [ "$mode" = "--verify" ]; then
   if ! rules=$(gh api "repos/$repo/branches/$branch/protection" 2>/dev/null); then
     echo "proteção de $branch: ausente"; missing=1
   else
-    [ "$(jq -r '.required_pull_request_reviews.required_approving_review_count // 0' <<<"$rules")" -ge 1 ] || { echo "revisão obrigatória: ausente"; missing=1; }
     [ "$(jq -r '.enforce_admins.enabled' <<<"$rules")" = true ] || { echo "regras não valem para administradores"; missing=1; }
     for check in "Testes e integração PostgreSQL 17" "Segurança de dependências e código" "Contêineres, isolamento e backup"; do
       jq -e --arg c "$check" '.required_status_checks.contexts | index($c)' <<<"$rules" >/dev/null || { echo "check obrigatório ausente: $check"; missing=1; }

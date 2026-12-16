@@ -2,8 +2,8 @@ name: Testes e segurança
 
 on:
   pull_request:
+  # Todas as branches: um commit já aprovado nos checks pode ir por push direto para a master.
   push:
-    branches: [master]
   workflow_dispatch:
 
 permissions:

@@ -140,7 +140,7 @@ O aplicativo usa credenciais PostgreSQL de leitura. SQL analítico é gerado de 
 docker compose --env-file .env config --quiet
 ```
 
-Testes com PostgreSQL descartável requerem `SUS_EXPLORER_TEST_DB=1` e nome de banco terminado em `_test`; E2E com Ollama também é opcional. O CI roda três jobs (testes com PostgreSQL 17, auditoria de dependências e código, e contêineres com isolamento, Trivy e backup). `scripts/github_protection.sh --verify` confere se a `master` exige esses checks e revisão. Os testes isolados exercitam ingestão sintética, Parquet, consultas, RAG e interface, mas não comprovam a importação completa do CSV real nem substituem uma verificação com os serviços em execução.
+Testes com PostgreSQL descartável requerem `SUS_EXPLORER_TEST_DB=1` e nome de banco terminado em `_test`; E2E com Ollama também é opcional. O CI roda três jobs (testes com PostgreSQL 17, auditoria de dependências e código, e contêineres com isolamento, Trivy e backup). `scripts/github_protection.sh --verify` confere se a `master` exige esses checks, inclusive de administradores. Aprovação de outra pessoa não é exigida: quem tem escrita pode publicar por PR ou, depois de os checks ficarem verdes numa branch, com `git push origin <branch>:master`. Os testes isolados exercitam ingestão sintética, Parquet, consultas, RAG e interface, mas não comprovam a importação completa do CSV real nem substituem uma verificação com os serviços em execução.
 
 ## Deploy
 
