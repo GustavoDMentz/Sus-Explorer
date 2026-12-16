@@ -1,14 +1,27 @@
+x-unprivileged: &unprivileged
+  # Sem root, sem capabilities e com o sistema de arquivos somente leitura.
+  user: "${APP_UID:-1000}:${APP_GID:-1000}"
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop: ["ALL"]
+  security_opt: ["no-new-privileges:true"]
+
 services:
   ollama:
     image: ollama/ollama:0.40.17@sha256:ccc42bcd3d5fcf7ab0d532b300382154e1a4da56fc666bdb313b78ebdd912754
     restart: unless-stopped
-    gpus: all
+    security_opt: ["no-new-privileges:true"]
+    # GPU é opcional: some compose.gpu.yaml para usá-la.
 
     ports:
       - "127.0.0.1:11434:11434"
 
     volumes:
       - ollama_data:/root/.ollama
+
+    # Sem acesso à rede do banco.
+    networks: [inference]
 
     environment:
       OLLAMA_NUM_PARALLEL: "1"
@@ -24,6 +37,8 @@ services:
   ollama-init:
     image: ollama/ollama:0.40.17@sha256:ccc42bcd3d5fcf7ab0d532b300382154e1a4da56fc666bdb313b78ebdd912754
     restart: "no"
+    security_opt: ["no-new-privileges:true"]
+    networks: [inference]
 
     depends_on:
       ollama:
@@ -50,6 +65,8 @@ services:
   postgres:
     image: pgvector/pgvector:0.8.7-pg17@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
     restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    networks: [db]
 
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-sus_explorer}
@@ -59,6 +76,7 @@ services:
       POSTGRES_MIGRATOR_PASSWORD: ${POSTGRES_MIGRATOR_PASSWORD:?Set POSTGRES_MIGRATOR_PASSWORD in .env}
       POSTGRES_INGEST_PASSWORD: ${POSTGRES_INGEST_PASSWORD:?Set POSTGRES_INGEST_PASSWORD in .env}
       POSTGRES_HISTORY_PASSWORD: ${POSTGRES_HISTORY_PASSWORD:?Set POSTGRES_HISTORY_PASSWORD in .env}
+      POSTGRES_INDEXER_PASSWORD: ${POSTGRES_INDEXER_PASSWORD:?Set POSTGRES_INDEXER_PASSWORD in .env}
       POSTGRES_READER_PASSWORD: ${POSTGRES_READER_PASSWORD:?Set POSTGRES_READER_PASSWORD in .env}
 
     ports:
@@ -84,14 +102,18 @@ services:
       start_period: 30s
 
   migrate:
+    <<: *unprivileged
     build:
       context: .
       dockerfile: Dockerfile
     restart: "no"
+    networks: [db]
     depends_on:
       postgres:
         condition: service_healthy
     environment:
+      HOME: /tmp
+      SUS_LOG_DIR: /tmp/logs
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
       POSTGRES_DB: ${POSTGRES_DB:-sus_explorer}
@@ -103,21 +125,25 @@ services:
     command: ["python", "-m", "sus_explorer.data.persistence.migrate"]
 
   index-docs:
+    <<: *unprivileged
     build:
       context: .
       dockerfile: Dockerfile
     restart: "no"
+    networks: [db, inference]
     depends_on:
       migrate:
         condition: service_completed_successfully
       ollama-init:
         condition: service_completed_successfully
     environment:
+      HOME: /tmp
+      SUS_LOG_DIR: /tmp/logs
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
       POSTGRES_DB: ${POSTGRES_DB:-sus_explorer}
-      POSTGRES_MIGRATOR_USER: ${POSTGRES_MIGRATOR_USER:-sus_explorer_admin}
-      POSTGRES_MIGRATOR_PASSWORD: ${POSTGRES_MIGRATOR_PASSWORD:?Set POSTGRES_MIGRATOR_PASSWORD in .env}
+      POSTGRES_INDEXER_USER: ${POSTGRES_INDEXER_USER:-sus_explorer_index}
+      POSTGRES_INDEXER_PASSWORD: ${POSTGRES_INDEXER_PASSWORD:?Set POSTGRES_INDEXER_PASSWORD in .env}
       POSTGRES_SCHEMA: ${POSTGRES_SCHEMA:-sus_explorer}
       POSTGRES_SSLMODE: disable
       POSTGRES_TRUSTED_INTERNAL_NETWORK: "1"
@@ -134,16 +160,20 @@ services:
       - sus_explorer.data.persistence.index_knowledge
 
   ingest-csv:
+    <<: *unprivileged
     build:
       context: .
       dockerfile: Dockerfile
     profiles: ["ingest"]
+    networks: [db]
     depends_on:
       postgres:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
     environment:
+      HOME: /tmp
+      SUS_LOG_DIR: /tmp/logs
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
       POSTGRES_DB: ${POSTGRES_DB:-sus_explorer}
@@ -155,7 +185,8 @@ services:
       RAW_DATA_DIR: /data/raw
       PARQUET_DATA_DIR: /data/vacinacao
       DUCKDB_TEMP_DIRECTORY: /data/duckdb-tmp
-      DUCKDB_MEMORY_LIMIT: ${DUCKDB_MEMORY_LIMIT:-4GB}
+      # Abaixo do limite do contêiner, para o DuckDB usar disco em vez de morrer.
+      DUCKDB_MEMORY_LIMIT: ${INGEST_DUCKDB_MEMORY_LIMIT:-1GB}
       DUCKDB_THREADS: ${DUCKDB_THREADS:-2}
       ETL_TRANSFORM_WORKERS: ${ETL_TRANSFORM_WORKERS:-2}
       POSTGRES_INGEST_STATEMENT_TIMEOUT_MS: ${POSTGRES_INGEST_STATEMENT_TIMEOUT_MS:-300000}
@@ -166,11 +197,43 @@ services:
     mem_limit: ${INGEST_MEMORY_LIMIT:-2g}
     entrypoint: ["python", "-m", "sus_explorer.data.persistence.local_csv"]
     command: ["--help"]
+
+  purge:
+    <<: *unprivileged
+    build:
+      context: .
+      dockerfile: Dockerfile
+    profiles: ["admin"]
+    networks: [db]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      HOME: /tmp
+      SUS_LOG_DIR: /tmp/logs
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:-sus_explorer}
+      POSTGRES_MIGRATOR_USER: ${POSTGRES_MIGRATOR_USER:-sus_explorer_admin}
+      POSTGRES_MIGRATOR_PASSWORD: ${POSTGRES_MIGRATOR_PASSWORD:?Set POSTGRES_MIGRATOR_PASSWORD in .env}
+      POSTGRES_SCHEMA: ${POSTGRES_SCHEMA:-sus_explorer}
+      POSTGRES_SSLMODE: disable
+      POSTGRES_TRUSTED_INTERNAL_NETWORK: "1"
+      PARQUET_DATA_DIR: /data/vacinacao
+    volumes:
+      - ${PARQUET_DATA_DIR:-./data/parquet}:/data/vacinacao
+    entrypoint: ["python", "-m", "sus_explorer.data.persistence.purge"]
+    command: ["--help"]
+
   app:
+    <<: *unprivileged
     build:
       context: .
       dockerfile: Dockerfile
     restart: unless-stopped
+    networks: [db, inference]
     depends_on:
       postgres:
         condition: service_healthy
@@ -183,6 +246,8 @@ services:
       index-docs:
         condition: service_completed_successfully
     environment:
+      HOME: /tmp
+      SUS_LOG_DIR: /tmp/logs
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
       POSTGRES_DB: ${POSTGRES_DB:-sus_explorer}
@@ -193,11 +258,14 @@ services:
       POSTGRES_TRUSTED_INTERNAL_NETWORK: "1"
       PARQUET_DATA_DIR: /data/vacinacao
       DUCKDB_TEMP_DIRECTORY: /data/duckdb-tmp
-      DUCKDB_MEMORY_LIMIT: ${DUCKDB_MEMORY_LIMIT:-4GB}
+      DUCKDB_MEMORY_LIMIT: ${DUCKDB_MEMORY_LIMIT:-1GB}
       DUCKDB_THREADS: ${DUCKDB_THREADS:-2}
+      DUCKDB_MAX_CONCURRENT: ${DUCKDB_MAX_CONCURRENT:-2}
+      SUS_MAX_QUERIES_PER_MINUTE: ${SUS_MAX_QUERIES_PER_MINUTE:-20}
       OLLAMA_BASE_URL: http://ollama:11434
       OLLAMA_TRUSTED_INTERNAL_NETWORK: "1"
       OLLAMA_CHAT_MODEL: ${OLLAMA_CHAT_MODEL:-qwen3:4b-instruct-2507-q4_K_M}
+      OLLAMA_CHAT_MODEL_DIGEST: ${OLLAMA_CHAT_MODEL_DIGEST:-}
       OLLAMA_EMBEDDING_MODEL: ${OLLAMA_EMBEDDING_MODEL:-qwen3-embedding:0.6b}
       OLLAMA_CHAT_TIMEOUT: ${OLLAMA_CHAT_TIMEOUT:-120}
       OLLAMA_EMBED_TIMEOUT: ${OLLAMA_EMBED_TIMEOUT:-120}
@@ -212,6 +280,7 @@ services:
       RAG_CHUNK_SIZE: ${RAG_CHUNK_SIZE:-700}
       RAG_CHUNK_OVERLAP: ${RAG_CHUNK_OVERLAP:-100}
       RAG_CONTEXT_CHARS: ${RAG_CONTEXT_CHARS:-3500}
+    mem_limit: ${APP_MEMORY_LIMIT:-3g}
     ports:
       - "127.0.0.1:8501:8501"
     volumes:
@@ -224,6 +293,10 @@ services:
       - --server.address=0.0.0.0
       - --server.port=8501
       - --server.headless=true
+
+networks:
+  db:
+  inference:
 
 volumes:
   postgres_data_v2:

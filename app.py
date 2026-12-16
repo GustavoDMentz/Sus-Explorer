@@ -17,6 +17,7 @@ from sus_explorer.availability import inspect_availability, published_partitions
 from sus_explorer.data.csv_source import UFS
 from sus_explorer.data.persistence.database import connect_reader
 from sus_explorer.text_safety import strip_remote_images
+from sus_explorer.rate_limit import allow_query
 
 st.set_page_config(page_title='SUS Explorer', page_icon='◈', layout='wide',
                    initial_sidebar_state='expanded')
@@ -68,6 +69,12 @@ def begin_query():
     if not question:
         st.session_state['query_state'] = 'initial'
         st.session_state['query_input_message'] = 'Digite uma pergunta para consultar.'
+        st.session_state.pop('pending_query', None)
+        return
+
+    if not allow_query():
+        st.session_state['query_state'] = 'initial'
+        st.session_state['query_input_message'] = 'Muitas consultas em pouco tempo. Aguarde um minuto.'
         st.session_state.pop('pending_query', None)
         return
 
@@ -221,6 +228,7 @@ if active_section == 'Explorar':
                 st.session_state.pop('pending_query', None)
                 messages = st.session_state.setdefault('conversation_messages', [])
                 messages.append({'question': pending_question, 'result': deepcopy(payload)})
+                del messages[:-30]  # memória da sessão limitada
                 plan = payload.get('plan') or {}
                 if plan.get('operation') == 'document':
                     st.session_state.pop('conversation_context', None)
@@ -309,7 +317,8 @@ if active_section == 'Explorar':
                 begin_query()
                 st.rerun()
 
-    chat_question = st.chat_input('Pergunte sobre doses, período e localidade disponíveis', key='chat_question')
+    chat_question = st.chat_input('Pergunte sobre doses, período e localidade disponíveis', key='chat_question',
+                                  max_chars=1000)
     if chat_question:
         st.session_state['query_question'] = chat_question
         begin_query()

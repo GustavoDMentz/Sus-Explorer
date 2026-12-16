@@ -81,14 +81,15 @@ def test_call_sites_use_the_least_privileged_profile():
         assert factory in text, path
         assert not re.search(r"(?<![\w.])connect\(\)", text), f"{path} ainda usa connect() sem perfil"
     rag = (ROOT / "sus_explorer/rag.py").read_text("utf-8")
-    assert "connect_reader" in rag and "connect_migrator" in rag
+    assert "connect_reader" in rag and "connect_indexer" in rag
+    assert "connect_migrator" not in rag
     assert not re.search(r"(?<![\w.])connect\(\)", rag)
 
 
 def test_bootstrap_script_has_no_literal_passwords_and_requires_every_password():
     script = (ROOT / "scripts/postgres/init/10-app-roles.sh").read_text("utf-8")
     assert "set -euo pipefail" in script
-    for name in ("MIGRATOR", "INGEST", "HISTORY", "READER"):
+    for name in ("MIGRATOR", "INGEST", "HISTORY", "INDEXER", "READER"):
         assert f"POSTGRES_{name}_PASSWORD" in script
     for literal in re.findall(r"PASSWORD\s+'([^']*)'", script):
         pytest.fail(f"senha literal no script: {literal!r}")
@@ -110,6 +111,7 @@ def test_each_login_is_a_member_of_exactly_one_group():
     assert members == {"sus_explorer_admin": ["sus_explorer_migrator"],
                        "sus_explorer_ingest": ["sus_explorer_runtime"],
                        "sus_explorer_hist": ["sus_explorer_history"],
+                       "sus_explorer_index": ["sus_explorer_indexer"],
                        "sus_explorer_app": ["sus_explorer_reader"]}
     assert "CASE WHEN role_name = 'sus_explorer_admin' THEN 'SUPERUSER' ELSE 'NOSUPERUSER' END" in script
     assert "ALTER ROLE sus_explorer_admin  LOGIN INHERIT SUPERUSER" in script
@@ -117,7 +119,7 @@ def test_each_login_is_a_member_of_exactly_one_group():
 
 def test_compose_requires_the_passwords_and_mounts_the_bootstrap_read_only():
     compose = (ROOT / "compose.yaml").read_text("utf-8")
-    for name in ("MIGRATOR", "INGEST", "HISTORY", "READER"):
+    for name in ("MIGRATOR", "INGEST", "HISTORY", "INDEXER", "READER"):
         assert re.search(rf"POSTGRES_{name}_PASSWORD: \$\{{POSTGRES_{name}_PASSWORD:\?", compose), name
     assert "./scripts/postgres/init:/docker-entrypoint-initdb.d:ro" in compose
 
@@ -125,6 +127,6 @@ def test_compose_requires_the_passwords_and_mounts_the_bootstrap_read_only():
 def test_env_examples_define_profiles_without_secrets():
     for name in (".env.example",):
         text = (ROOT / name).read_text("utf-8")
-        for profile in ("MIGRATOR", "INGEST", "HISTORY", "READER"):
+        for profile in ("MIGRATOR", "INGEST", "HISTORY", "INDEXER", "READER"):
             assert re.search(rf"^POSTGRES_{profile}_PASSWORD=$", text, re.M), (name, profile)
             assert re.search(rf"^POSTGRES_{profile}_USER=sus_explorer_\w+$", text, re.M), (name, profile)
