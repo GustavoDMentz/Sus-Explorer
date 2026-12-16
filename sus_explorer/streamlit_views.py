@@ -348,6 +348,10 @@ def render_analytic_source(payload):
     interval = (f"{plan['start_month']:02d}/{plan['start_year']} a {plan['end_month']:02d}/{plan['end_year']}"
                 if all(plan.get(name) is not None for name in ('start_month', 'start_year', 'end_month', 'end_year')) else None)
     basis = 'Data de aplicação' if plan.get('date_basis') == 'application' else 'Competência de publicação'
+    # Show the age band the query really used, not the one that was asked for.
+    result_provenance = (payload.get('result') or {}).get('provenance') or {}
+    age_min, age_max = (result_provenance.get('source_provenance', result_provenance).get('age_filter')
+                        or [plan.get('age_min'), plan.get('age_max')])
     filters = [f"{basis}: {plan['month']:02d}/{plan['year']}" if plan.get('month') and plan.get('year') else f"{basis}: {plan['year']}" if plan.get('year') else None,
                f"Período: {interval}" if interval else None,
                f"Abrangência: {plan.get('uf') or 'Brasil'}", "Métrica: doses/registros",
@@ -355,8 +359,8 @@ def render_analytic_source(payload):
                f"Vacina: {plan['vaccine_text']}" if plan.get('vaccine_text') else None,
                f"Código da vacina: {plan['vaccine_code']}" if plan.get('vaccine_code') else None,
                f"Sexo: {plan['sex']}" if plan.get('sex') else None,
-               f"Idade mínima: {plan['age_min']}" if plan.get('age_min') is not None else None,
-               f"Idade máxima: {plan['age_max']}" if plan.get('age_max') is not None else None,
+               f"Idade mínima: {age_min}" if age_min is not None else None,
+               f"Idade máxima: {age_max}" if age_max is not None else None,
                f"Agrupamento: {plan['group_by']}" if plan.get('group_by') else None]
     with st.expander('Origem e recorte dos dados'):
         st.write('Registros SI-PNI de CSV informado pelo operador, em Parquet, consultados com DuckDB. '

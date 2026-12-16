@@ -1,8 +1,14 @@
 """Quantitative SI-PNI queries against reconciled local Parquet only."""
 from __future__ import annotations
 
+import hashlib
+import json
+import logging
 import os
+import threading
 import time
+from contextlib import contextmanager
+from functools import lru_cache
 
 import duckdb
 
@@ -27,15 +33,101 @@ GROUP = {
 }
 
 
+INTEGRITY_WARNING = ('Parte das partições foi publicada sem hash de integridade; '
+                     'reimporte a competência para que o conteúdo passe a ser verificado.')
+TERMINOLOGY_WARNING = ('A terminologia oficial está indisponível; o filtro de vacina usou apenas '
+                       'o texto presente nos registros.')
+
+
+@lru_cache(maxsize=1)
+def _query_slots():
+    count = int(os.getenv('DUCKDB_MAX_CONCURRENT', '2'))
+    if not 1 <= count <= 16:
+        raise ValueError('DUCKDB_MAX_CONCURRENT fora do intervalo')
+    return threading.BoundedSemaphore(count)
+
+
+@contextmanager
+def _query_slot():
+    """Bound concurrent scans: each one may use up to DUCKDB_MEMORY_LIMIT."""
+    slots = _query_slots()
+    if not slots.acquire(timeout=float(os.getenv('DUCKDB_QUEUE_TIMEOUT', '30'))):
+        raise TimeoutError('Muitas consultas simultâneas')
+    try:
+        yield
+    finally:
+        slots.release()
+
+
+def _connect(paths: list[str]):
+    """An in-memory DuckDB that can read the published files and nothing else."""
+    connection = duckdb.connect(':memory:')
+    try:
+        connection.execute('SET memory_limit = ?', [os.getenv('DUCKDB_MEMORY_LIMIT', '1GB')])
+        connection.execute('SET threads = ?', [int(os.getenv('DUCKDB_THREADS', '2'))])
+        temp = os.getenv('DUCKDB_TEMP_DIRECTORY')
+        if temp:
+            connection.execute('SET temp_directory = ?', [temp])
+            connection.execute('SET allowed_directories = ?', [[temp]])
+        for setting in ('autoinstall_known_extensions', 'autoload_known_extensions',
+                        'allow_community_extensions'):
+            connection.execute(f'SET {setting} = false')
+        connection.execute('SET allowed_paths = ?', [paths])
+        connection.execute('SET enable_external_access = false')
+        connection.execute('SET lock_configuration = true')
+    except Exception:
+        connection.close()
+        raise
+    return connection
+
+
+def _vaccine_codes(text: str, warnings: list[str]) -> list[str]:
+    try:
+        return terminology.resolve_text(text)
+    except Exception as exc:  # third-party service: degrade, never fail the query
+        logging.getLogger(__name__).warning('terminology_unavailable error_type=%s', type(exc).__name__)
+        warnings.append(TERMINOLOGY_WARNING)
+        return []
+
+
+def _concept(code, warnings: list[str]) -> dict:
+    try:
+        return terminology.lookup(code) or {}
+    except Exception as exc:
+        logging.getLogger(__name__).warning('terminology_unavailable error_type=%s', type(exc).__name__)
+        if TERMINOLOGY_WARNING not in warnings:
+            warnings.append(TERMINOLOGY_WARNING)
+        return {}
+
+
+def _source_provenance(used: list[dict]) -> dict:
+    """Digests of exactly what was read, so a result can be traced and compared."""
+    sources = {item.get('source_sha256') for item in used}
+    combined = sorted((item['year'], item['month'], item['uf'], item.get('source_sha256') or '',
+                       item.get('parquet_sha256') or '') for item in used)
+    result = {'source_metadata_sha256': hashlib.sha256(json.dumps(combined).encode()).hexdigest(),
+              'integrity_unverified_partitions': sum(1 for item in used if not item.get('parquet_sha256'))}
+    if len(sources) == 1 and next(iter(sources)):
+        result['source_sha256'] = next(iter(sources))
+    return result
+
+
 class DuckDBQueryExecutor:
     def __init__(self, *, min_cell_count=None):
         self.min_cell_count = disclosure.configured_min_cell_count(min_cell_count)
 
     def execute(self, plan):
         plan = require_ready_plan(plan)
+        # Ages are only ever filtered by whole bands: exact ages allow differencing.
+        age_min, age_max, age_changed = disclosure.snap_age_range(plan.age_min, plan.age_max)
+        notices = [disclosure.age_warning(age_min, age_max)] if age_changed else []
+        if age_changed:
+            plan = plan.model_copy(update={'age_min': age_min, 'age_max': age_max})
         if plan.operation == 'temporal':
             from .analytics.temporal_query import execute_temporal
-            return execute_temporal(plan, self.execute)
+            result = execute_temporal(plan, self.execute)
+            result.warnings.extend(notice for notice in notices if notice not in result.warnings)
+            return result
         if plan.operation not in {'count', 'group', 'timeseries', 'latency'}:
             raise ValueError('Operação não suportada')
         started = time.perf_counter()
@@ -62,14 +154,32 @@ class DuckDBQueryExecutor:
         missing = [label for _, _, label in files if label not in published]
         if not available:
             raise FileNotFoundError('Nenhuma partição Parquet publicada para o período solicitado')
-        connection = duckdb.connect(':memory:')
+        paths = [str(path) for _, _, path in available]
+        by_path = {str(item['path']): item for item in published.values()}
+        with _query_slot():
+            data = self._scan(plan, paths, available, periods, missing, files, application, notices)
+        suppressed = disclosure.apply(plan.operation, data, self.min_cell_count)
+        if suppressed:
+            notices.append(disclosure.SUPPRESSION_WARNING.format(k=self.min_cell_count))
+        provenance = {'source': 'SI-PNI / Parquet', 'executor': 'duckdb', 'uf_partition': plan.uf,
+                      'date_basis': plan.date_basis,
+                      'partitions': [str(path.parent.relative_to(path.parents[3])).replace('\\', '/')
+                                     for _, _, path in available],
+                      'partitions_consulted': len(available), 'missing_partitions': missing,
+                      'elapsed_seconds': round(time.perf_counter()-started,3), 'microdata_sent_to_llm': False,
+                      'age_filter': [plan.age_min, plan.age_max],
+                      'disclosure_control': {'min_cell_count': self.min_cell_count, 'suppressed_cells': suppressed,
+                                             'age_band_years': disclosure.AGE_BAND_YEARS},
+                      **_source_provenance([by_path[path] for path in paths])}
+        if provenance['integrity_unverified_partitions']:
+            notices.append(INTEGRITY_WARNING)
+        if missing:
+            notices.insert(0, 'Algumas partições mensais não estavam disponíveis: ' + ', '.join(missing))
+        return QueryResult(plan.operation, data, provenance, notices)
+
+    def _scan(self, plan, paths, available, periods, missing, files, application, notices):
+        connection = _connect(paths)
         try:
-            connection.execute('SET memory_limit = ?', [os.getenv('DUCKDB_MEMORY_LIMIT', '4GB')])
-            connection.execute('SET threads = ?', [int(os.getenv('DUCKDB_THREADS', '2'))])
-            temp = os.getenv('DUCKDB_TEMP_DIRECTORY')
-            if temp:
-                connection.execute('SET temp_directory = ?', [temp])
-            paths = [str(path) for _, _, path in available]
             connection.read_parquet(paths).create_view('records')
             predicates, values = [], []
             for expression, value in (
@@ -84,7 +194,7 @@ class DuckDBQueryExecutor:
                     predicates.append(expression); values.append(value)
             if plan.vaccine_text:
                 predicates.append('(upper(coalesce(ds_vacina, sg_imunobiologico, ds_nome, \'\')) LIKE ? OR co_vacina IN (SELECT unnest(?)))')
-                values.extend(['%' + plan.vaccine_text.upper() + '%', terminology.resolve_text(plan.vaccine_text)])
+                values.extend(['%' + plan.vaccine_text.upper() + '%', _vaccine_codes(plan.vaccine_text, notices)])
             if application:
                 start = min(periods)
                 end = max(periods)
@@ -103,12 +213,13 @@ class DuckDBQueryExecutor:
                 grouped = connection.execute(f'SELECT {expression} AS value, count(*) AS n FROM records{where} GROUP BY 1 ORDER BY n DESC, value NULLS LAST LIMIT ?', [*values, min(plan.top_n, 100)]).fetchall()
                 rows = [{'value': value, 'count': count} for value, count in grouped]
                 if plan.group_by == 'vaccine':
+                    concepts = {value: _concept(value, notices) for value, _ in grouped}
                     rows = [{'code': value, 'count': count,
-                             'display': (terminology.lookup(value) or {}).get('official_display'),
-                             'official_display': (terminology.lookup(value) or {}).get('official_display'),
-                             'definition': (terminology.lookup(value) or {}).get('definition'),
-                             'definition_source': (terminology.lookup(value) or {}).get('definition_source'),
-                             'terminology_conflict': bool((terminology.lookup(value) or {}).get('conflict')),
+                             'display': concepts[value].get('official_display'),
+                             'official_display': concepts[value].get('official_display'),
+                             'definition': concepts[value].get('definition'),
+                             'definition_source': concepts[value].get('definition_source'),
+                             'terminology_conflict': bool(concepts[value].get('conflict')),
                              'source_displays': [], 'source_display_variants': 0} for value, count in grouped]
                 data = {'group_by': plan.group_by, 'rows': rows, 'total_after_filters': total}
             elif plan.operation == 'timeseries':
@@ -138,14 +249,4 @@ class DuckDBQueryExecutor:
                 data = dict(zip(('n_valid','median_days','p90_days','p95_days'), (row[0], *(round(v,3) if v is not None else None for v in row[1:]))))
         finally:
             connection.close()
-        suppressed = disclosure.apply(plan.operation, data, self.min_cell_count)
-        provenance = {'source': 'SI-PNI / Parquet', 'executor': 'duckdb', 'uf_partition': plan.uf,
-                      'date_basis': plan.date_basis,
-                      'partitions': [str(path.parent.relative_to(path.parents[3])).replace('\\', '/')
-                                     for _, _, path in available],
-                      'partitions_consulted': len(available), 'missing_partitions': missing,
-                      'elapsed_seconds': round(time.perf_counter()-started,3), 'microdata_sent_to_llm': False,
-                      'disclosure_control': {'min_cell_count': self.min_cell_count, 'suppressed_cells': suppressed,
-                                             'age_band_years': disclosure.AGE_BAND_YEARS}}
-        return QueryResult(plan.operation, data, provenance,
-                           ['Algumas partições mensais não estavam disponíveis: ' + ', '.join(missing)] if missing else [])
+        return data

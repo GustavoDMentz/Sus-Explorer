@@ -22,6 +22,7 @@ import os
 
 DEFAULT_MIN_CELL_COUNT = 5
 LABEL = "menos de 5"
+SECONDARY_LABEL = "suprimido"
 AGE_BAND_YEARS = 5
 MAX_AGE = 200
 SUPPRESSION_WARNING = (
@@ -92,15 +93,28 @@ def suppress_groups(data: dict, k: int) -> int:
             row.update(count=None, count_display=LABEL, suppressed=True)
             suppressed += 1
     total = data.get("total_after_filters")
+    hide_total = False
     if isinstance(total, int):
         shown = sum(row["count"] for row in rows if isinstance(row.get("count"), int))
         hidden = total - shown
         # hidden == 0: nothing was withheld. hidden >= k: no single withheld cell is
         # recoverable. Otherwise the total would reveal a small remainder.
-        if hidden != 0 and hidden < k:
-            data["total_after_filters"] = None
-            data["total_suppressed"] = True
-            suppressed += 0 if suppressed else 1
+        hide_total = hidden != 0 and hidden < k
+    if suppressed:
+        # Secondary suppression: hide the smallest visible cell too, so that the small
+        # ones cannot be pinned down by subtraction (two cells adding up to 2*(k-1)
+        # could only be k-1 and k-1).
+        visible = [row for row in rows if isinstance(row.get("count"), int) and row["count"] >= k]
+        if visible:
+            min(visible, key=lambda row: row["count"]).update(
+                count=None, count_display=SECONDARY_LABEL, suppressed=True)
+            suppressed += 1
+        else:
+            hide_total = isinstance(total, int)
+    if hide_total:
+        data["total_after_filters"] = None
+        data["total_suppressed"] = True
+        suppressed += 0 if suppressed else 1
     return suppressed
 
 

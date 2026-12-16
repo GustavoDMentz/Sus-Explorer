@@ -86,7 +86,7 @@ def test_migrations_run_as_the_migrator_profile_and_leave_every_table_to_its_gro
     with login_connection("migrator") as admin:
         applied = migrate(admin, schema=schema)
         assert migrate(admin, schema=schema) == []
-    assert applied[-1] == "019_audit_hardening.sql" and len(applied) == 17
+    assert applied[-1] == "019_audit_hardening.sql" and len(applied) == 19
     owners = {row["tablename"]: row["tableowner"] for row in superuser.execute(
         "SELECT tablename, tableowner FROM pg_tables WHERE schemaname = %s", (schema,)).fetchall()}
     owners.pop("schema_migrations", None)             # bookkeeping table, created by the runner
@@ -103,8 +103,10 @@ def test_reader_profile_is_read_only_everywhere(profiles):
     _migrated(profiles)
     _, login_connection, _, _ = profiles
     with login_connection("reader") as reader:
-        for table in ("datasus_raw_records", "immunization_records", "knowledge_documents", "knowledge_chunks"):
+        for table in ("datasus_ingestion_runs", "knowledge_documents", "knowledge_chunks"):
             assert reader.execute(f"SELECT count(*) AS n FROM {table}").fetchone()["n"] == 0
+        for table in ("datasus_raw_records", "immunization_records"):
+            denied(reader, f"SELECT count(*) FROM {table}")
         denied(reader, "INSERT INTO knowledge_documents (title, source, source_type, original_reference, "
                        "content_hash, embedding_model) VALUES ('t','s','markdown','r','" + "a" * 64 + "','m')")
         denied(reader, "INSERT INTO query_history DEFAULT VALUES")
