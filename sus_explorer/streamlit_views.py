@@ -339,6 +339,8 @@ def render_document_sources(payload):
                     st.markdown(f"[{label}]({source['reference']})")
                 else:
                     st.write(strip_remote_images(label))
+                if source.get('excerpt'):
+                    st.text(source['excerpt'])  # literal: never interpreted as Markdown
 
 
 def render_analytic_source(payload):

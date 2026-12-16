@@ -144,7 +144,8 @@ def test_hybrid_uses_only_cited_documents_and_quantitative_executor():
     assert explorer.knowledge.search.call_count == 1
     assert response["sources"] == [{"title": "Lei 8.142/1990",
                                     "reference": hit["reference_url"],
-                                    "organization": None, "section": "Art. 1º"}]
+                                    "organization": None, "section": "Art. 1º",
+                                    "excerpt": hit["content"]}]
     assert "official:" not in response["answer"]
     assert response["rag_diagnostics"]["used_citation_ids"] == [reference + "#chunk-2"]
 

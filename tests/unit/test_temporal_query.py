@@ -265,7 +265,8 @@ def analyst(response):
 def test_planner_intent_contract_with_mocked_gemini(question, order, phrase, monkeypatch):
     # This test verifies Gemini prompt/schema behavior, not deterministic routing.
     monkeypatch.delenv('SUS_DETERMINISTIC_PLANNER', raising=False)
-    expected = plan(order)
+    # Um planner que descartasse a vacina seria recusado pela cobertura.
+    expected = plan(order, **({"vaccine_text": "influenza"} if "influenza" in question else {}))
     llm = analyst(SimpleNamespace(parsed=expected.model_dump()))
     actual = llm.plan(question)
     assert actual == expected

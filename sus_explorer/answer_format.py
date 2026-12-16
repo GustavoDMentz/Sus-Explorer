@@ -1,4 +1,5 @@
 """Shared, presentation-only formatting for analytical answers."""
+import re
 from decimal import Decimal
 
 MONTHS = ('janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho',
@@ -62,6 +63,8 @@ def group_answer(plan, data):
     first = rows[0]
     label = (first.get('official_display') or first.get('display') or first.get('value')
              or first.get('code') or 'grupo não identificado')
+    # The label comes from the source file: it is data, never markup.
+    label = re.sub(r'([\\`*_\[\]<>])', r'\\\1', str(label))
     value = (first.get('count_display') or 'contagem suprimida') if first.get('count') is None else number(first['count'])
     when = f'Em {period(plan)}, ' if period(plan) else ''
     return f'{when}considerando {location(plan)}, o grupo com mais registros de vacinação foi **{label}: {value}**.'

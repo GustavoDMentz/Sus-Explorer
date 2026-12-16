@@ -48,6 +48,9 @@ class TemporalRequest(BaseModel):
 
 
 class QueryPlan(BaseModel):
+    # A field the contract cannot represent must fail, not silently widen the query.
+    model_config = ConfigDict(extra="forbid")
+
     status: PlanStatus = "ready"
     temporal_analysis: TemporalRequest | None = None
 

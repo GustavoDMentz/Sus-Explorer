@@ -9,7 +9,9 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from .schemas import QueryPlan
+from .deterministic_planner import UF_ALIASES
+from .geography import resolve_municipality
+from .schemas import VALID_UFS, QueryPlan
 
 
 _MONTHS = {
@@ -80,6 +82,72 @@ def uncovered_constraints(question: str, plan: QueryPlan) -> list[str]:
     )
     if expected_sex and plan.sex != expected_sex:
         missing.append("sexo")
+    missing.extend(_uncovered_filters(question, normalized, plan))
+    return missing
+
+
+_VACCINE = re.compile(
+    r"\b(?:influenza|gripe|covid(?:-?19)?|hpv|hepatite|sarampo|triplice|poliomielite|polio|bcg|"
+    r"febre amarela|meningo\w*|pneumo\w*|rotavirus|dtpa?|dengue|varicela|raiva|antirrabica|"
+    r"tetano|pentavalente)\b|\bvacinas? contra\b")
+_AGE = re.compile(
+    r"\b(?:idos[oa]s?|criancas?|adolescentes?|adultos?|bebes?|menores de|maiores de|"
+    r"faixa etaria)\b|\b(?:com|de|entre) \d{1,3} (?:(?:a|e) \d{1,3} )?anos\b|"
+    r"\b\d{1,3} anos (?:de idade|ou mais)\b")
+_DOSE = re.compile(
+    r"\b(?:primeira|segunda|terceira|[123][oa]) doses?\b|\bdoses? de reforco\b|"
+    r"\breforco\b|\bdose unica\b")
+_CITY_WORD = re.compile(r"\b(?:municipio|cidade) de \w")
+_NAMED_PLACE = re.compile(
+    r"\b(?:[Ee]m|[Nn]o|[Nn]a) ([A-ZÀ-Ý][\wÀ-ÿ'-]+(?: (?:d[aeo]s? )?[A-ZÀ-Ý][\wÀ-ÿ'-]+)*)")
+
+
+def _mentioned_states(question: str, normalized: str) -> set[str]:
+    found = {token for token in re.findall(r"\b[A-Z]{2}\b", question) if token in VALID_UFS}
+    consumed: list[tuple[int, int]] = []
+    for name, code in sorted(UF_ALIASES.items(), key=lambda item: len(item[0]), reverse=True):
+        if name == "para" and "pará" not in question.casefold():
+            continue  # the preposition, not the state
+        match = re.search(rf"\b{re.escape(name)}\b", normalized)
+        if match and not any(match.start() >= a and match.end() <= b for a, b in consumed):
+            found.add(code)
+            consumed.append(match.span())
+    return found
+
+
+def _mentions_municipality(question: str, normalized: str) -> bool:
+    if _CITY_WORD.search(normalized):
+        return True
+    for name in _NAMED_PLACE.findall(question):
+        plain = _normalize(name)
+        if plain in UF_ALIASES or plain in _MONTHS or plain == "brasil":
+            continue
+        if resolve_municipality(plain)["status"] in {"resolved", "ambiguous"}:
+            return True
+    return False
+
+
+def _uncovered_filters(question: str, normalized: str, plan: QueryPlan) -> list[str]:
+    """Explicit place, vaccine, age and dose restrictions the plan left out."""
+    missing = []
+    grouped = plan.group_by or ""
+    municipality = plan.municipality_name or plan.municipality_code
+    states = _mentioned_states(question, normalized)
+    if grouped not in {"uf", "municipality"}:
+        if plan.uf:
+            if states and plan.uf not in states:
+                missing.append("UF")
+        elif states and not municipality:
+            missing.append("UF")
+        if not municipality and _mentions_municipality(question, normalized):
+            missing.append("município")
+    if _VACCINE.search(normalized) and not (plan.vaccine_text or plan.vaccine_code) and grouped != "vaccine":
+        missing.append("vacina")
+    if (_AGE.search(normalized) and plan.age_min is None and plan.age_max is None
+            and grouped != "age"):
+        missing.append("idade")
+    if _DOSE.search(normalized) and grouped != "dose":
+        missing.append("tipo de dose")
     return missing
 
 

@@ -7,7 +7,9 @@ import re
 import time
 from uuid import uuid4
 
+from .grounding import ungrounded_numbers
 from .llm import OllamaAnalyst
+from .text_safety import strip_model_links
 from .rag import (KnowledgeStore, INSUFFICIENT_CONTEXT, answer_with_context,
                   select_context_hits, needs_document_context)
 from .document_catalog import documentary_domain, classify_intent
@@ -75,7 +77,9 @@ def _presentable_sources(hits: list[dict], diagnostics: dict) -> list[dict]:
         sources.append({"title": hit.get("display_title") or hit["title"],
                         "reference": hit.get("reference_url"),
                         "organization": hit.get("organization"),
-                        "section": _document_section(hit.get("content", ""))})
+                        "section": _document_section(hit.get("content", "")),
+                        # The cited text goes with the synthesis so it can be checked.
+                        "excerpt": hit.get("content", "")[:700]})
     return sources
 
 
@@ -331,6 +335,9 @@ class SUSExplorer:
                 generation_started = time.perf_counter()
                 try:
                     answer = answer_with_context(self.llm.client, document_question, payload, context_hits, diagnostics)
+                    if diagnostics.get("fallback_reason") == "ungrounded_numbers":
+                        # Keep the calculated figures and show only literal excerpts.
+                        answer = deterministic_answer(plan, result) + "\n\n" + answer
                 except Exception as exc:
                     answer = deterministic_answer(plan, result)
                     diagnostics["generation_fallback"] = classify_query_error(exc, stage="generation").code
@@ -343,8 +350,12 @@ class SUSExplorer:
                     profiling["generation_mode"] = "deterministic"
                 else:
                     try:
-                        answer = self.llm.answer(question, plan, result)
+                        answer = strip_model_links(self.llm.answer(question, plan, result))
                         profiling["generation_mode"] = "ollama"
+                        if ungrounded_numbers(answer, plan.model_dump(), result.model_dump()):
+                            answer = deterministic_answer(plan, result)
+                            profiling["generation_mode"] = "deterministic_fallback"
+                            profiling["generation_failure"] = "UNGROUNDED_NUMBERS"
                     except Exception as exc:
                         answer = deterministic_answer(plan, result)
                         profiling["generation_mode"] = "deterministic_fallback"

@@ -10,8 +10,10 @@ import unicodedata
 
 from psycopg.types.json import Jsonb
 
-from .data.persistence.database import connect_migrator, connect_reader
+from .data.persistence.database import connect_indexer, connect_reader
+from .grounding import ungrounded_numbers
 from .ollama import OllamaClient
+from .text_safety import strip_model_links
 
 
 INSUFFICIENT_CONTEXT = "Não encontrei informações suficientes nas fontes disponíveis para responder a esta pergunta com segurança."
@@ -181,7 +183,7 @@ class KnowledgeStore:
 
     def reindex(self, reference: str, *, rebuild: bool = False) -> str:
         """Build chunks solely from the persisted source document."""
-        with connect_migrator() as db, db.cursor() as cur:
+        with connect_indexer() as db, db.cursor() as cur:
             cur.execute("SELECT * FROM knowledge_documents WHERE original_reference=%s", (reference,))
             document = cur.fetchone()
             if not document or document["content"] is None:
@@ -220,7 +222,7 @@ class KnowledgeStore:
             for i in range(0, len(parts), 8):
                 vectors.extend(self.client.embed(parts[i:i + 8]))
         except Exception as exc:
-            with connect_migrator() as db, db.cursor() as cur:
+            with connect_indexer() as db, db.cursor() as cur:
                 cur.execute("""INSERT INTO knowledge_indexing_attempts
                     (original_reference, content_hash, status, error_type)
                     VALUES (%s,%s,'FAILED',%s)""",
@@ -230,7 +232,7 @@ class KnowledgeStore:
             raise RuntimeError("Quantidade de embeddings divergente dos trechos")
         # All embeddings are ready before replacing the last valid index, and
         # the replacement itself is one transaction.
-        with connect_migrator() as db:
+        with connect_indexer() as db:
             with db.transaction():
                 with db.cursor() as cur:
                     cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (reference,))
@@ -551,7 +553,20 @@ Retorne somente JSON com answer e citations. Cite apenas IDs das evidências que
             return INSUFFICIENT_CONTEXT
         selected_ids = list(dict.fromkeys(citations))
         selected = [allowed[item] for item in selected_ids]
-        answer = response.strip()
+        answer = strip_model_links(response.strip())
+        # An existing citation ID proves nothing about the claim: every figure must be
+        # in the calculated result or in the cited text.
+        evidence = [[entry["title"], entry["content"]] for entry in selected]
+        if unsupported := ungrounded_numbers(answer, result_payload, evidence):
+            excerpts = _deterministic_excerpt_fallback(question, entries)
+            if diagnostics is not None:
+                diagnostics.update(fallback_reason="ungrounded_numbers",
+                                   ungrounded_number_count=len(unsupported),
+                                   used_citation_ids=list(dict.fromkeys(
+                                       item["citation_id"] for item in excerpts)))
+            if not excerpts:
+                return INSUFFICIENT_CONTEXT
+            return "A documentação registra: " + " ".join(f'“{item["text"]}”' for item in excerpts)
     if ("official:" in answer or "#chunk-" in answer or
             re.search(r"\b[a-f0-9]{40,}\b", answer, re.I)):
         if diagnostics is not None:
