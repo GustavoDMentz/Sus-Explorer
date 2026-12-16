@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import json
 import os
-import time
+import hashlib
+from datetime import datetime, timezone
 import unicodedata
 from pathlib import Path
 
@@ -24,9 +25,28 @@ GO_CODESYSTEM_URL = (
     "CodeSystem-BRImunobiologico.json"
 )
 
-CACHE_DIR = Path.home() / ".cache" / "sus_explorer"
-CACHE_FILE = CACHE_DIR / "BRImunobiologico_ms_go.json"
-CACHE_TTL_SECONDS = 7 * 24 * 3600
+# Versioned snapshot: the application never downloads terminology while running.
+SNAPSHOT_FILE = Path(__file__).with_name("terminology_snapshot.json")
+SNAPSHOT_FORMAT = 1
+MIN_CONCEPTS = 50
+
+
+class TerminologyIntegrityError(RuntimeError):
+    """The snapshot is missing, altered or structurally invalid."""
+
+
+def _canonical(payload: dict) -> bytes:
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def validate_payload(payload: dict) -> None:
+    concepts = payload.get("concepts") if isinstance(payload, dict) else None
+    if not isinstance(concepts, dict) or len(concepts) < MIN_CONCEPTS:
+        raise TerminologyIntegrityError("Terminologia sem conceitos suficientes")
+    for code, concept in concepts.items():
+        if (not isinstance(code, str) or not code.isdigit() or len(code) > 8 or not isinstance(concept, dict)
+                or concept.get("code") != code or not isinstance(concept.get("official_display"), (str, type(None)))):
+            raise TerminologyIntegrityError("Conceito de terminologia inválido")
 
 
 def _norm(text: str | None) -> str | None:
@@ -78,17 +98,9 @@ class ImmunobiologicalTerminology:
         definition = None e conflict = True.
     """
 
-    def __init__(self, cache_file: Path = CACHE_FILE):
-        self.cache_file = cache_file
+    def __init__(self, snapshot_file: Path = SNAPSHOT_FILE):
+        self.snapshot_file = snapshot_file
         self._payload: dict | None = None
-
-    def _cache_is_fresh(self) -> bool:
-        if not self.cache_file.exists():
-            return False
-        return (
-            time.time() - self.cache_file.stat().st_mtime
-            < CACHE_TTL_SECONDS
-        )
 
     def _load_ms(self) -> tuple[dict, dict[str, dict]]:
         resource = _request_json(MS_VALUESET_URL)
@@ -202,7 +214,6 @@ class ImmunobiologicalTerminology:
 
         payload = {
             "source": "MS + SES-GO",
-            "retrieved_at_unix": time.time(),
             "ms": {
                 "role": "canonical_code_display",
                 **ms_meta,
@@ -220,44 +231,52 @@ class ImmunobiologicalTerminology:
             "concepts": merged,
         }
 
-        CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        # Atomic replace: another session or process never reads a half-written file.
-        temporary = self.cache_file.with_name(self.cache_file.name + f".{os.getpid()}.tmp")
-        temporary.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-        os.replace(temporary, self.cache_file)
         return payload
 
-    def _read_cache(self) -> dict | None:
-        """Cached payload, or None when the file is missing or corrupt."""
-        try:
-            payload = json.loads(self.cache_file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-        return payload if isinstance(payload, dict) else None
-
-    def load(self, force_refresh: bool = False) -> dict:
-        if self._payload is not None and not force_refresh:
-            return self._payload
-
-        if not force_refresh and self._cache_is_fresh():
-            cached = self._read_cache()
-            if cached is not None:       # corrupt cache is treated as expired
-                self._payload = cached
-                return self._payload
-
-        try:
-            self._payload = self._download_and_merge()
-        except Exception:
-            # Fallback para cache velho; nunca inventa terminologia.
-            cached = self._read_cache()
-            if cached is None:
-                raise
-            self._payload = cached
-
+    def load(self) -> dict:
+        """The verified snapshot. Fails closed: an altered file is never used."""
+        if self._payload is None:
+            try:
+                document = json.loads(self.snapshot_file.read_text(encoding="utf-8"))
+                manifest, payload = document["manifest"], document["payload"]
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                raise TerminologyIntegrityError("Snapshot de terminologia ausente ou ilegível") from exc
+            if (manifest.get("format") != SNAPSHOT_FORMAT
+                    or hashlib.sha256(_canonical(payload)).hexdigest() != manifest.get("sha256")):
+                raise TerminologyIntegrityError("Snapshot de terminologia diverge do seu SHA-256")
+            validate_payload(payload)
+            self._payload = payload
         return self._payload
+
+    def refresh(self, *, allow_shrink: bool = False) -> dict:
+        """Explicit update: download, validate and atomically replace the snapshot.
+
+        Any failure leaves the previous snapshot untouched. Review the diff before
+        committing the new file: that review is what publishes it.
+        """
+        payload = self._download_and_merge()
+        validate_payload(payload)
+        try:
+            previous = len(self.load()["concepts"])
+        except TerminologyIntegrityError:
+            previous = 0
+        if not allow_shrink and len(payload["concepts"]) < 0.8 * previous:
+            raise TerminologyIntegrityError(
+                f"Nova terminologia tem {len(payload['concepts'])} conceitos, antes {previous}; "
+                "use --allow-shrink após revisar")
+        manifest = {"format": SNAPSHOT_FORMAT, "sha256": hashlib.sha256(_canonical(payload)).hexdigest(),
+                    "retrieved_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    "sources": [{"role": "canonical_code_display", "url": MS_VALUESET_URL,
+                                 "version": payload["ms"].get("version")},
+                                {"role": "definition_enrichment", "url": GO_CODESYSTEM_URL,
+                                 "version": payload["ses_go"].get("version")}],
+                    "concept_count": len(payload["concepts"])}
+        temporary = self.snapshot_file.with_name(self.snapshot_file.name + f".{os.getpid()}.tmp")
+        temporary.write_text(json.dumps({"manifest": manifest, "payload": payload},
+                                        ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(temporary, self.snapshot_file)
+        self._payload = None
+        return manifest
 
     def lookup(self, code: str | None) -> dict | None:
         if code is None:

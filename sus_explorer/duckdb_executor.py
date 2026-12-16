@@ -35,8 +35,8 @@ GROUP = {
 }
 
 
-TERMINOLOGY_WARNING = ('A terminologia oficial está indisponível; o filtro de vacina usou apenas '
-                       'o texto presente nos registros.')
+TERMINOLOGY_WARNING = ('A terminologia oficial está indisponível; os nomes das vacinas não '
+                       'puderam ser exibidos.')
 
 
 @lru_cache(maxsize=1)
@@ -82,12 +82,13 @@ def _connect(paths: list[str]):
 
 
 def _vaccine_codes(text: str, warnings: list[str]) -> list[str]:
+    # Fail closed: without the verified terminology the filter could silently undercount.
     try:
         return terminology.resolve_text(text)
-    except Exception as exc:  # third-party service: degrade, never fail the query
-        logging.getLogger(__name__).warning('terminology_unavailable error_type=%s', type(exc).__name__)
-        warnings.append(TERMINOLOGY_WARNING)
-        return []
+    except Exception as exc:
+        logging.getLogger(__name__).error('terminology_unavailable error_type=%s', type(exc).__name__)
+        raise RuntimeError('Terminologia de vacinas indisponível ou adulterada; '
+                           'o filtro por vacina não pode ser aplicado com segurança') from None
 
 
 def _concept(code, warnings: list[str]) -> dict:

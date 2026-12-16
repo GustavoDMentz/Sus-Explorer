@@ -1,0 +1,1080 @@
+{
+ "manifest": {
+  "concept_count": 111,
+  "format": 1,
+  "retrieved_at_utc": "2026-12-16T02:56:41+00:00",
+  "sha256": "a1ba841a43f4127cd71360b150bd151200e2ecaa825c48318fe9dd6c1b8400ac",
+  "sources": [
+   {
+    "role": "canonical_code_display",
+    "url": "https://terminologia.saude.gov.br/fhir/ValueSet-BRImunobiologico.json",
+    "version": "1.1.0"
+   },
+   {
+    "role": "definition_enrichment",
+    "url": "https://fhir.saude.go.gov.br/r4/reds-go/CodeSystem-BRImunobiologico.json",
+    "version": "1.1.0"
+   }
+  ]
+ },
+ "payload": {
+  "concepts": {
+   "1": {
+    "code": "1",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "IGHAT",
+     "ms_display": "IGHT"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "IGHT"
+   },
+   "10": {
+    "code": "10",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "soro antidiftérico",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "SAD"
+   },
+   "100": {
+    "code": "100",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "VVS",
+     "ms_display": "VVBN"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "VVBN"
+   },
+   "101": {
+    "code": "101",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "VHZR",
+     "ms_display": "VZR"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "VZR"
+   },
+   "102": {
+    "code": "102",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina covid-19-RNAm, Pfizer (Comirnaty) pediátrica menor de 5 anos",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "COVID-19 PFIZER - COMIRNATY PEDIÁTRICA MENOR DE 5 ANOS"
+   },
+   "103": {
+    "code": "103",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina covid-19-RNAm, Pfizer (Comirnaty) bivalente",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "COVID-19 PFIZER - COMIRNATY BIVALENTE"
+   },
+   "104": {
+    "code": "104",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina dengue (atenuada)",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "DNG"
+   },
+   "105": {
+    "code": "105",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "COVID-19-SPIKEVAX BI",
+     "ms_display": "COVID-19 MODERNA - SPIKEVAX BIVALENTE"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "COVID-19 MODERNA - SPIKEVAX BIVALENTE"
+   },
+   "106": {
+    "code": "106",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina pneumo 15",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "VPC15"
+   },
+   "107": {
+    "code": "107",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina pneumo 20",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "VPC20"
+   },
+   "108": {
+    "code": "108",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina vírus sincicial respiratório A e B (recombinante)",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "VVSR-Rec"
+   },
+   "109": {
+    "code": "109",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina vírus sincicial respiratório (recombinante, adjuvada)",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "VVSR-RecAdj"
+   },
+   "11": {
+    "code": "11",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "SABC",
+     "ms_display": "SABOCR"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "SABOCR"
+   },
+   "110": {
+    "code": "110",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "INF4-alta dosagem",
+     "ms_display": "Vacina Influenza Tetravalente - Alta Dosagem"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "Vacina Influenza Tetravalente - Alta Dosagem"
+   },
+   "111": {
+    "code": "111",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina tetra acelular dTpa/VIP",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "dTpa/VIP"
+   },
+   "12": {
+    "code": "12",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "SABL",
+     "ms_display": "SABOLA"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "SABOLA"
+   },
+   "13": {
+    "code": "13",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "MenAC",
+     "ms_display": "Meningo AC"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "Meningo AC"
+   },
+   "14": {
+    "code": "14",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina febre amarela",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "VFA"
+   },
+   "15": {
+    "code": "15",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina BCG",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "BCG"
+   },
+   "16": {
+    "code": "16",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "SAC",
+     "ms_display": "SACROT"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "SACROT"
+   },
+   "17": {
+    "code": "17",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina Hib",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "Hib"
+   },
+   "18": {
+    "code": "18",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "VR embrião de galinha",
+     "ms_display": "VR"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "VR"
+   },
+   "19": {
+    "code": "19",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "IGHAVZ",
+     "ms_display": "IGHV"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "IGHV"
+   },
+   "2": {
+    "code": "2",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "soro antitetânico",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "SAT"
+   },
+   "20": {
+    "code": "20",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "IGHAHB",
+     "ms_display": "IGHHB"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "IGHHB"
+   },
+   "21": {
+    "code": "21",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina pneumo 23",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "VPP23"
+   },
+   "22": {
+    "code": "22",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina inativada poliomielite",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "VIP"
+   },
+   "23": {
+    "code": "23",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "IGHAR",
+     "ms_display": "IGHR"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "IGHR"
+   },
+   "24": {
+    "code": "24",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina tríplice viral",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "SCR"
+   },
+   "25": {
+    "code": "25",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina difteria e tétano adulto",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "dT"
+   },
+   "26": {
+    "code": "26",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina pneumo 10",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "VPC10"
+   },
+   "27": {
+    "code": "27",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "SALATRO",
+     "ms_display": "SLATRO"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "SLATRO"
+   },
+   "28": {
+    "code": "28",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "VOPb",
+     "ms_display": "VOP"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "VOP"
+   },
+   "29": {
+    "code": "29",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina penta acelular (DTPa/VIP/Hib)",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "PENTA acelular"
+   },
+   "3": {
+    "code": "3",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "SAAR",
+     "ms_display": "SARC"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "SARC"
+   },
+   "30": {
+    "code": "30",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina febre tifóide",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "FTp"
+   },
+   "31": {
+    "code": "31",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "SALOX",
+     "ms_display": "SALOXO"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "SALOXO"
+   },
+   "32": {
+    "code": "32",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "SALON",
+     "ms_display": "SALONO"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "SALONO"
+   },
+   "33": {
+    "code": "33",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina influenza trivalente",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "INF3"
+   },
+   "34": {
+    "code": "34",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "VZ",
+     "ms_display": "VAR"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "VAR"
+   },
+   "35": {
+    "code": "35",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "HA virossomal",
+     "ms_display": "HA"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "HA"
+   },
+   "36": {
+    "code": "36",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina dupla viral",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "SR"
+   },
+   "37": {
+    "code": "37",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "VR",
+     "ms_display": "Vero"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "Vero"
+   },
+   "38": {
+    "code": "38",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "soro antibotulínico (trivalente)",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "SBOTULTRI"
+   },
+   "39": {
+    "code": "39",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina DTP/Hib",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "Tetra"
+   },
+   "4": {
+    "code": "4",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "SAESC",
+     "ms_display": "SAESCOR"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "SAESCOR"
+   },
+   "40": {
+    "code": "40",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "VPC7",
+     "ms_display": "Pncc7V"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "Pncc7V"
+   },
+   "41": {
+    "code": "41",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina meningo C",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "MenC"
+   },
+   "42": {
+    "code": "42",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina penta (DTP/HB/Hib)",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "PENTA"
+   },
+   "43": {
+    "code": "43",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "Hexa acelular",
+     "ms_display": "HEXA"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "HEXA"
+   },
+   "44": {
+    "code": "44",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "INFH1N1-2009",
+     "ms_display": "H1N1"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "H1N1"
+   },
+   "45": {
+    "code": "45",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina rotavírus",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "ROTA"
+   },
+   "46": {
+    "code": "46",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina DTP",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "DTP"
+   },
+   "47": {
+    "code": "47",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina DTPa infantil",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "DTPa"
+   },
+   "48": {
+    "code": "48",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "DILSCR",
+     "ms_display": "DILSRC"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "DILSRC"
+   },
+   "49": {
+    "code": "49",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "diluente para vacina febre amarela",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "DILVFA"
+   },
+   "5": {
+    "code": "5",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina difteria e tétano infantil",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "DT"
+   },
+   "50": {
+    "code": "50",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "diluente para vacina Hib",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "DILHib"
+   },
+   "51": {
+    "code": "51",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina febre tifóide (atenuada)",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "Fta"
+   },
+   "52": {
+    "code": "52",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "DILMenAC",
+     "ms_display": "DilMengAC"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "DilMengAC"
+   },
+   "53": {
+    "code": "53",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "diluente para vacina dupla viral",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "DILSR"
+   },
+   "54": {
+    "code": "54",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "diluente para vacina varicela",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "DILVAR"
+   },
+   "55": {
+    "code": "55",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "HAinf",
+     "ms_display": "HepAinf"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "HepAinf"
+   },
+   "56": {
+    "code": "56",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina tetraviral",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "SCRV"
+   },
+   "57": {
+    "code": "57",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina dTpa adulto",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "dTpa"
+   },
+   "58": {
+    "code": "58",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "DTPa/VIP",
+     "ms_display": "TETRA acelular"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "TETRA acelular"
+   },
+   "59": {
+    "code": "59",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina pneumo 13",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "VPC13"
+   },
+   "6": {
+    "code": "6",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "SAELA",
+     "ms_display": "SAELAP"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "SAELAP"
+   },
+   "60": {
+    "code": "60",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina HPV bivalente",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "HPV2"
+   },
+   "61": {
+    "code": "61",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "Tétano",
+     "ms_display": "TT"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "TT"
+   },
+   "62": {
+    "code": "62",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "HA-HBinf",
+     "ms_display": "HAeHBped"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "HAeHBped"
+   },
+   "63": {
+    "code": "63",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "HA-HBad",
+     "ms_display": "HAeHB"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "HAeHB"
+   },
+   "64": {
+    "code": "64",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "INF3-ID",
+     "ms_display": "FLU ID"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "FLU ID"
+   },
+   "65": {
+    "code": "65",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina rotavírus pentavalente",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "ROTA5"
+   },
+   "66": {
+    "code": "66",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "MenBC",
+     "ms_display": "MEN BC"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "MEN BC"
+   },
+   "67": {
+    "code": "67",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina HPV quadrivalente",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "HPV4"
+   },
+   "68": {
+    "code": "68",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "HPV2",
+     "ms_display": "HPV Bi"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "HPV Bi"
+   },
+   "69": {
+    "code": "69",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "SAB",
+     "ms_display": "SABOT"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "SABOT"
+   },
+   "7": {
+    "code": "7",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "soro antirrábico",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "SAR"
+   },
+   "70": {
+    "code": "70",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina sarampo",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "Sarampo"
+   },
+   "71": {
+    "code": "71",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "Rubéola",
+     "ms_display": "Rubeola"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "Rubeola"
+   },
+   "72": {
+    "code": "72",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "INFH1N1-2009",
+     "ms_display": "Gripe Sazonal"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "Gripe Sazonal"
+   },
+   "73": {
+    "code": "73",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "SCRV",
+     "ms_display": "Quadrupla Viral"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "Quadrupla Viral"
+   },
+   "74": {
+    "code": "74",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina meningo ACWY",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "MenACWY"
+   },
+   "75": {
+    "code": "75",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "VCO",
+     "ms_display": "COLERA"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "COLERA"
+   },
+   "76": {
+    "code": "76",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina herpes-zóster (atenuada)",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "VHZ"
+   },
+   "77": {
+    "code": "77",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina influenza tetravalente",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "INF4"
+   },
+   "78": {
+    "code": "78",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina meningo B",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "MenB"
+   },
+   "79": {
+    "code": "79",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "diluente para vacina BCG",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "DILBCG"
+   },
+   "8": {
+    "code": "8",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "SABR",
+     "ms_display": "SABOTR"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "SABOTR"
+   },
+   "80": {
+    "code": "80",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "DILVR",
+     "ms_display": "DILVRvero"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "DILVRvero"
+   },
+   "81": {
+    "code": "81",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "diluente para vacina meningo C",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "DILMenC"
+   },
+   "82": {
+    "code": "82",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina dengue (recombinante e atenuada)",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "Dengue"
+   },
+   "83": {
+    "code": "83",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "HAad",
+     "ms_display": "HEPAad"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "HEPAad"
+   },
+   "84": {
+    "code": "84",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina febre amarela fracionada",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "VFA-F"
+   },
+   "85": {
+    "code": "85",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina covid-19-recombinante, AstraZeneca/Fiocruz (Covishield)",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "COVID-19 ASTRAZENECA/FIOCRUZ - COVISHIELD"
+   },
+   "86": {
+    "code": "86",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina covid-19-inativada, Sinovac/Butantan (Coronavac)",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "COVID-19 SINOVAC/BUTANTAN - CORONAVAC"
+   },
+   "87": {
+    "code": "87",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina covid-19-RNAm, Pfizer (Comirnaty)",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "COVID-19 PFIZER - COMIRNATY"
+   },
+   "88": {
+    "code": "88",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina covid-19-recombinante, Janssen (Ad26.COV2.S)",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "COVID-19 JANSSEN - Ad26.COV2.S"
+   },
+   "89": {
+    "code": "89",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina covid-19-recombinante, AstraZeneca/Covax (ChAdOx1-S)",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "COVID-19 ASTRAZENECA - ChAdOx1-S"
+   },
+   "9": {
+    "code": "9",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "HB",
+     "ms_display": "HepB"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "HepB"
+   },
+   "90": {
+    "code": "90",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "diluente para vacina tetraviral",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "DILSCRV"
+   },
+   "91": {
+    "code": "91",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "DILVR embrião de galinha",
+     "ms_display": "DILVR"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "DILVR"
+   },
+   "92": {
+    "code": "92",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "VR",
+     "ms_display": "VRvero"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "VRvero"
+   },
+   "93": {
+    "code": "93",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina HPV nonavalente",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "HPV9"
+   },
+   "94": {
+    "code": "94",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "NaCl 0,9%",
+     "ms_display": "DILCOV"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "DILCOV"
+   },
+   "95": {
+    "code": "95",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina covid-19-recombinante, Gamaleya (Sputnik V)",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "COVID-19 GAMALEYA - SPUTNIK V"
+   },
+   "96": {
+    "code": "96",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina covid-19-inativada, Bharat (Covaxin)",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "COVID-19 BHARAT - COVAXIN"
+   },
+   "97": {
+    "code": "97",
+    "conflict": true,
+    "conflict_detail": {
+     "go_display": "COVID-19 MODERNA - SPIKEVAX",
+     "ms_display": "COVID-19 MODERNA"
+    },
+    "definition": null,
+    "definition_source": null,
+    "official_display": "COVID-19 MODERNA"
+   },
+   "98": {
+    "code": "98",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina covid-19-inativada, Sinovac (Coronavac)",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "COVID-19 SINOVAC - CORONAVAC"
+   },
+   "99": {
+    "code": "99",
+    "conflict": false,
+    "conflict_detail": null,
+    "definition": "vacina covid-19-RNAm, Pfizer (Comirnaty) pediátrica",
+    "definition_source": "SES-GO / BRImunobiologico",
+    "official_display": "COVID-19 PFIZER - COMIRNATY PEDIÁTRICA"
+   }
+  },
+  "conflicts": 49,
+  "definitions_enriched": 62,
+  "merged_concept_count": 111,
+  "ms": {
+   "canonical_system": "https://terminologia.saude.gov.br/fhir/CodeSystem/BRImunobiologico",
+   "concept_count": 111,
+   "endpoint": "https://terminologia.saude.gov.br/fhir/ValueSet-BRImunobiologico.json",
+   "role": "canonical_code_display",
+   "status": "active",
+   "url": "https://terminologia.saude.gov.br/fhir/ValueSet/BRImunobiologico",
+   "version": "1.1.0"
+  },
+  "ses_go": {
+   "concept_count": 118,
+   "endpoint": "https://fhir.saude.go.gov.br/r4/reds-go/CodeSystem-BRImunobiologico.json",
+   "role": "definition_enrichment",
+   "status": "active",
+   "url": "http://www.saude.gov.br/fhir/r4/CodeSystem/BRImunobiologico",
+   "version": "1.1.0"
+  },
+  "source": "MS + SES-GO"
+ }
+}
