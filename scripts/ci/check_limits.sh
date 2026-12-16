@@ -6,7 +6,10 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 fail() { echo "FALHA: $*" >&2; exit 1; }
 run() { docker compose run --rm --no-deps -T "$@"; }
-healthy() { [ "$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q "$1")")" = "healthy" ]; }
+# Start time, restarts and OOM kills: unchanged means the service was not affected.
+state() { for svc in postgres ollama model-gateway; do
+  docker inspect -f "$svc {{.State.Status}} {{.State.StartedAt}} {{.RestartCount}} oom={{.State.OOMKilled}}" "$(docker compose ps -q "$svc")"
+done; }
 
 # 1. Long-running services carry memory, CPU and process limits.
 for svc in postgres ollama model-gateway; do
@@ -45,6 +48,7 @@ fi
 echo "processos: $out"
 
 # 4. Memory beyond the limit kills only that container (limit lowered to keep CI fast).
+before=$(state)
 set +e
 out=$(APP_MEMORY_LIMIT=256m run app python -c "b = b'x' * (1536 << 20); print('SEM_LIMITE')" 2>&1)
 rc=$?
@@ -53,9 +57,12 @@ if [[ "$out" == *SEM_LIMITE* ]] || { [ "$rc" != "137" ] && [[ "$out" != *MemoryE
   fail "memória não contida (código $rc)"
 fi
 echo "memória: contida (código $rc)"
-if ! healthy postgres || ! healthy model-gateway; then
-  fail "estouro de memória afetou outros serviços"
-fi
+after=$(state)
+[ "$before" = "$after" ] || fail "estouro de memória afetou outros serviços: $before -> $after"
+# shellcheck disable=SC2016  # expands inside the container
+answer=$(docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "select 1"')
+[ "$answer" = "1" ] || fail "banco não responde após o estouro"
+echo "outros serviços intactos: $(echo "$after" | tr '\n' ';')"
 
 # 5. Access configuration refused in the real image.
 if run -e SUS_ACCESS_MODE=local -e SUS_BIND_ADDRESS=0.0.0.0 app \
