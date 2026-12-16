@@ -70,6 +70,22 @@ def test_connection_timeout_and_bad_response():
         client.chat([{"role":"user","content":"a"}])
 
 
+def test_rag_chat_reports_output_truncation_with_model_timings():
+    client = OllamaClient()
+    client._request = Mock(return_value={
+        "message": {"content": '{"answer":"incomplete'},
+        "done_reason": "length", "prompt_eval_count": 1200,
+        "eval_count": 512, "load_duration": 2_000_000,
+    })
+    diagnostics = {}
+    with pytest.raises(OllamaError, match="cortada"):
+        client.chat([{"role": "user", "content": "pergunta"}],
+                    diagnostics=diagnostics)
+    assert diagnostics["done_reason"] == "length"
+    assert diagnostics["generated_tokens"] == 512
+    assert diagnostics["model_load_ms"] == 2
+
+
 def test_embedding_dimension_enforced():
     client = OllamaClient()
     client._request = Mock(return_value={"embeddings": [[0.0] * 8]})

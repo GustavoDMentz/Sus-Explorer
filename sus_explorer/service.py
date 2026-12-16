@@ -5,6 +5,7 @@ import unicodedata
 import os
 import re
 import time
+import traceback
 from uuid import uuid4
 
 from .llm import OllamaAnalyst
@@ -129,6 +130,20 @@ class SUSExplorer:
             profiling["total_ms"] = int((time.perf_counter() - request_started) * 1000)
             payload["profiling"] = profiling
             payload.setdefault("intent", intent)
+            rag = payload.get("rag_diagnostics") or {}
+            event("query_completed", trace_id=profiling["trace_id"], intent=intent,
+                  classification_ms=profiling.get("classification_ms"),
+                  embedding_ms=rag.get("embedding_ms"),
+                  database_connect_ms=rag.get("database_connect_ms"),
+                  vector_query_ms=rag.get("vector_query_ms"),
+                  retrieval_ms=profiling.get("retrieval_ms"),
+                  context_ms=profiling.get("context_ms"),
+                  context_chars=rag.get("context_chars"),
+                  inference_ms=rag.get("inference_ms"),
+                  ollama=rag.get("ollama"), total_ms=profiling["total_ms"],
+                  fallback_reason=rag.get("fallback_reason"),
+                  error_type=rag.get("error_type"),
+                  failure_code=(payload.get("failure") or {}).get("code"))
             return payload
         # Validate before REGEX, Ollama or PostgreSQL access.
         if not isinstance(question, str):
@@ -144,12 +159,18 @@ class SUSExplorer:
         if len(question.encode("utf-8")) > 4096:
             raise ValueError("Question exceeds the 4096-byte limit")
         followup_plan = refine_plan(question, context)
+        classification_started = time.perf_counter()
         try:
             intent, intent_source = ((context["intent"], "conversation_refinement") if followup_plan
                                      else classify_intent(question, getattr(self.llm, "client", None)))
+            elapsed("classification_ms", classification_started)
             event("question_routed", trace_id=profiling["trace_id"], intent=intent,
                   strategy=intent_source)
         except Exception as exc:
+            elapsed("classification_ms", classification_started)
+            event("query_stage_failed", level="ERROR", trace_id=profiling["trace_id"],
+                  stage="classification", error_type=type(exc).__name__,
+                  error_detail=str(exc), traceback=traceback.format_exc())
             failure = classify_query_error(exc, stage="classification")
             return finish({"needs_clarification": False, "clarification_question": None,
                            "missing": [], "missing_internal": [], "plan": {}, "result": None,
@@ -167,8 +188,10 @@ class SUSExplorer:
                 "answer": None,
             })
         if intent == "document":
+            stage = "retrieval"
             try:
-                diagnostics = {"intent": "document", "routing": "document_router"}
+                diagnostics = {"intent": "document", "routing": "document_router",
+                               "trace_id": profiling["trace_id"]}
                 domain = documentary_domain(question)
                 search = getattr(self.knowledge, "search_with_diagnostics", None)
                 retrieval_started = time.perf_counter()
@@ -185,17 +208,24 @@ class SUSExplorer:
                         hits = self.knowledge.search(question)
                     diagnostics.update(candidate_count=len(hits), accepted_count=len(hits), documentary_domain=domain)
                 elapsed("retrieval_ms", retrieval_started)
+                stage = "context"
+                context_started = time.perf_counter()
                 context_hits = select_context_hits(hits, diagnostics)
+                elapsed("context_ms", context_started)
                 diagnostics["context_chunk_count"] = len(context_hits)
                 event("rag_retrieved", trace_id=profiling["trace_id"], intent="document",
                       retrieved_chunks=len(hits), included_chunks=len(context_hits),
                       index_available=diagnostics.get("index_available"))
                 generation_started = time.perf_counter()
+                stage = "inference"
                 answer = answer_with_context(self.llm.client, question, context_hits, diagnostics)
                 elapsed("generation_ms", generation_started)
                 diagnostics["total_ms"] = int((time.perf_counter() - request_started) * 1000)
             except Exception as exc:
-                failure = classify_query_error(exc, stage="retrieval")
+                event("query_stage_failed", level="ERROR", trace_id=profiling["trace_id"],
+                      stage=stage, error_type=type(exc).__name__,
+                      error_detail=str(exc), traceback=traceback.format_exc())
+                failure = classify_query_error(exc, stage=stage)
                 return finish({"needs_clarification": False, "clarification_question": None,
                     "missing": [], "missing_internal": [], "plan": {"operation": "document"},
                     "planner_source": "document_router", "result": None, "answer": None,
