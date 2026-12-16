@@ -11,12 +11,11 @@ from sus_explorer.data.parquet_store import published_path, stat_signature
 from sus_explorer.data.persistence.ingest_parquet import _transform_chunk
 from sus_explorer.disclosure import apply
 from sus_explorer.duckdb_executor import DuckDBQueryExecutor, _connect
-from sus_explorer.grounding import ungrounded_numbers
 from sus_explorer.planner_coverage import uncovered_constraints
 from sus_explorer.rag import answer_with_context
 from sus_explorer.rate_limit import allow_query
 from sus_explorer.schemas import QueryPlan
-from sus_explorer.text_safety import strip_model_links, strip_remote_images
+from sus_explorer.text_safety import strip_remote_images
 
 
 def test_rejected_rows_keep_no_content():
@@ -108,30 +107,52 @@ def test_no_markdown_image_survives(text):
     assert "![" not in strip_remote_images(text)
 
 
-def test_model_links_keep_the_wording_only():
-    assert strip_model_links("veja [a lei](https://x.invalid/y) em https://x.invalid") == "veja a lei em "
+HIT = {"document_id": 1, "chunk_index": 0, "title": "Lei", "original_reference": "lei",
+       "content": "Não é verdade que o SUS foi criado em 1975. A lei dispõe sobre o SUS."}
 
 
-def test_numbers_must_come_from_the_result_or_the_evidence():
-    result = {"data": {"doses": 1234567, "pct": "25.00"}, "plan": {"year": 2026}}
-    ok = "Foram **1.234.567** doses em 2026, alta de 25,00%.\n1. Primeiro item."
-    assert ungrounded_numbers(ok, result) == []
-    assert ungrounded_numbers("Foram 9.999.999 doses.", result) == ["9.999.999"]
-    assert ungrounded_numbers("A Lei nº 8.080, de 1990.", ["Lei 8.080 de 19 de setembro de 1990"]) == []
-
-
-def test_synthesis_with_invented_figures_falls_back_to_excerpts():
+@pytest.mark.parametrize("quote", [
+    "O SUS foi criado em 1975 e aplicou nove milhões de doses.",   # invented, numbers in words
+    "A lei dispõe sobre o SUS e garante vacinas a todos.",          # false addition, no numbers
+    "o SUS foi criado em 1975.",                                    # literal fragment that drops "Não"
+    "A LEI DISPÕE SOBRE O SUS.",                                    # not literal
+])
+def test_model_cannot_put_unsupported_text_in_front_of_the_user(quote):
     client = Mock()
-    client.chat.return_value = json.dumps({
-        "answer": "O SUS foi criado em 1975 e aplicou 9.999.999 doses.",
-        "citations": ["lei#chunk-0"]})
-    hits = [{"document_id": 1, "chunk_index": 0, "title": "Lei", "original_reference": "lei",
-             "content": "A lei dispõe sobre o SUS."}]
+    client.chat.return_value = json.dumps({"quotes": [{"text": quote, "citation_id": "lei#chunk-0"}]})
     diagnostics = {}
-    answer = answer_with_context(client, "O que a lei diz sobre o SUS?", {}, hits, diagnostics,
-                                 synthesize=True)
-    assert "9.999.999" not in answer and "A lei dispõe sobre o SUS." in answer
-    assert diagnostics["fallback_reason"] == "ungrounded_numbers"
+    answer = answer_with_context(client, "O que a lei diz sobre o SUS?", [HIT], diagnostics)
+    assert quote not in answer
+    assert diagnostics["fallback_strategy"] == "deterministic_verbatim_excerpt"
+    for excerpt in answer.removeprefix("A documentação registra: ").split("” “"):
+        assert excerpt.strip("“”") in HIT["content"]
+
+
+def test_whole_sentence_excerpt_is_accepted():
+    client = Mock()
+    client.chat.return_value = json.dumps({"quotes": [{"text": "A lei dispõe sobre o SUS.",
+                                                        "citation_id": "lei#chunk-0"}]})
+    diagnostics = {}
+    assert answer_with_context(client, "O que a lei diz sobre o SUS?", [HIT], diagnostics) == \
+        "A documentação registra: “A lei dispõe sobre o SUS.”"
+    assert diagnostics["fallback_reason"] is None
+
+
+def test_analytic_figures_never_come_from_the_model(monkeypatch):
+    from sus_explorer.query_result import QueryResult
+    from sus_explorer.service import SUSExplorer
+    explorer = SUSExplorer.__new__(SUSExplorer)
+    client = Mock()
+    client.chat.return_value = json.dumps({"intent": "analytic"})
+    explorer.llm = Mock(client=client, last_planner_source="ollama")
+    explorer.llm.plan.return_value = QueryPlan(operation="count", year=2026, month=5, uf="RS")
+    explorer.executor = Mock()
+    explorer.executor.execute.return_value = QueryResult("count", {"doses": 25}, {"executor": "duckdb"})
+    explorer.knowledge = None
+    explorer.history_enabled = explorer.version_history_enabled = False
+    response = explorer.ask("Me diga as doses aplicadas no RS em maio de 2026")
+    assert "**25 registros de vacinação**" in response["answer"]
+    assert response["profiling"]["generation_mode"] == "deterministic"
 
 
 @pytest.mark.parametrize("question,expected", [

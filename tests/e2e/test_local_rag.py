@@ -49,7 +49,7 @@ def test_real_index_search_and_generation(monkeypatch):
         assert hits and hits[0]["original_reference"] == reference
         selected = select_context_hits(hits)
         diagnostics = {}
-        answer = answer_with_context(client, "O que significa uma partição ausente?", {}, selected, diagnostics)
+        answer = answer_with_context(client, "O que significa uma partição ausente?", selected, diagnostics)
         assert reference + "#chunk-" not in answer
         assert diagnostics["used_citation_ids"]
         assert answer != INSUFFICIENT_CONTEXT

@@ -3,11 +3,9 @@ from __future__ import annotations
 import json
 import os
 import re
-from typing import Any
 
 
 from .ollama import OllamaClient
-from .operational_logging import redact
 from .schemas import QueryPlan
 from .planner_coverage import require_covered_plan
 from .geography import resolve_plan_geography
@@ -134,46 +132,6 @@ Exemplo temporal completo:
  "missing":["uf","start_year","start_month","end_year","end_month"],
  "clarification_question":"Qual UF e intervalo mensal você deseja analisar?",
  "temporal_analysis":{"order":1,"metric":"doses","granularity":"monthly"}}
-"""
-
-
-ANSWER = """
-Responda diretamente em português brasileiro natural, usando SOMENTE o resultado calculado.
-Adapte a extensão à pergunta: uma contagem simples cabe em uma frase; comparações
-podem usar uma tabela Markdown curta. Destaque resultados relevantes em negrito.
-Apresente período e local em linguagem natural, sem repetir o mesmo número.
-Formate números conforme o português brasileiro (milhares com ponto e decimais
-com vírgula). Escreva parágrafos curtos e use listas apenas quando ajudarem.
-
-Regras:
-- não invente números, causalidade, cobertura vacinal ou conclusões clínicas;
-- diga "doses/registros", não "pessoas", salvo se houver contagem explícita;
-- registros ou doses aplicadas não são pessoas vacinadas;
-- microdados não foram enviados ao modelo;
-- para imunobiológicos, preserve a sigla oficial;
-- quando "definition" estiver preenchida, apresente-a junto à sigla;
-- formato preferido: "INF3 — Vacina influenza trivalente";
-- nunca expanda uma sigla por memória própria;
-- se terminology_conflict=true, não use a definição conflitante;
-- não acrescente contexto epidemiológico que não esteja presente no resultado;
-- não estime nem complete valores ausentes.
-
-RESULTADOS TEMPORAIS:
-- As classificações técnicas do resultado são metadados internos; não as mencione
-  na resposta nem crie badges ou legendas para elas.
-- Nunca recalcule, corrija ou substitua números do backend. Preserve null e suas razões.
-- delta_1 positiva: volume mensal aumentou; negativa: volume mensal diminuiu.
-- delta_2 positiva: variação mensal aumentando; negativa: variação mensal diminuindo.
-  Uma segunda diferença negativa NÃO implica necessariamente queda nas doses:
-  pode haver crescimento positivo, porém desacelerando.
-- yoy_delta compara doses com o mesmo mês do ano anterior; yoy_pct tem unidade %.
-- YoY não é uma derivada mensal e não confirma nem elimina sazonalidade. Não recalcule números.
-- delta_3 descreve mudança na segunda diferença, não inflexão confirmada.
-- Use interpretation como descrição local daquele mês/janela. Não conclua tendência
-  global apenas com um sinal isolado. Respeite ordem, fórmula, unidade e intervalo.
-- Não afirme causalidade, anomalia estatística, significância epidemiológica ou
-  ponto de inflexão confirmado apenas por diferenças finitas.
-- Não suavize nem atravesse lacunas; valores indisponíveis não são zero.
 """
 
 
@@ -318,29 +276,3 @@ class OllamaAnalyst:
             return QueryPlan.model_validate_json(output)
         except (ValueError, KeyError, TypeError):
             raise PlannerResponseError() from None
-
-    def answer(
-        self,
-        q: str,
-        p: QueryPlan,
-        res: Any,
-    ) -> str:
-        if p.operation == "temporal":
-            from .analytics.temporal_query import temporal_answer_payload
-
-            # The public aggregate result carries the full intent/provenance.
-            # Free user text and arbitrary metadata are not needed by the explainer.
-            payload = temporal_answer_payload(p, res)
-        else:
-            # Same hygiene as the temporal path: credentials, CPF/CNS and sensitive
-            # keys never reach the explainer, even when the question carries them.
-            payload = redact({
-                "question": q,
-                "plan": p.model_dump(),
-                "result": res.model_dump(),
-            })
-
-        return self.client.chat(
-            [{"role": "system", "content": ANSWER},
-             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
-            model=self.model, temperature=0.1, max_tokens=512)

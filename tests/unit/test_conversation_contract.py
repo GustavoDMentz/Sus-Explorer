@@ -133,9 +133,8 @@ def test_hybrid_uses_only_cited_documents_and_quantitative_executor():
            "content": "Art. 1º A participação da comunidade integra o SUS."}
     unused = {**hit, "chunk_index": 3, "content": "Art. 2º Outro trecho."}
     client = Mock()
-    client.chat.return_value = json.dumps({
-        "answer": "Foram registrados 12.874.113 eventos. A lei trata da participação da comunidade.",
-        "citations": [reference + "#chunk-2"]})
+    client.chat.return_value = json.dumps({"quotes": [
+        {"text": "Art. 1º A participação da comunidade integra o SUS.", "citation_id": reference + "#chunk-2"}]})
     explorer.llm.client = client
     explorer.knowledge.search.return_value = [hit, unused]
     response = explorer.ask(question)
@@ -147,6 +146,7 @@ def test_hybrid_uses_only_cited_documents_and_quantitative_executor():
                                     "organization": None, "section": "Art. 1º",
                                     "excerpt": hit["content"]}]
     assert "official:" not in response["answer"]
+    assert "“Art. 1º A participação da comunidade integra o SUS.”" in response["answer"]
     assert response["rag_diagnostics"]["used_citation_ids"] == [reference + "#chunk-2"]
 
 
