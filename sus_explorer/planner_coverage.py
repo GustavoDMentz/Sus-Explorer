@@ -224,10 +224,19 @@ def _mentioned_vaccines(question: str, normalized: str) -> tuple[set[str], set[s
     return _vaccine_groups(normalized), acronyms
 
 
+_RANKING = re.compile(
+    r"\b(?:quais|qual|que)\s+(?:os\s+|as\s+)?(vacinas?|imunizantes?|estados?|ufs?|municipios?|cidades?)\b"
+    r"[^?.]*\b(?:mais|menos|maior|menor|maiores|menores)\b")
+
+
 def _requested_grouping(normalized: str) -> str | None:
     match = re.search(r"\b(?:por|segundo|conforme|distribuicao por|ranking de|ranking por)\s+"
                       r"(tipo de dose|faixas? etarias?|raca/cor|raca cor|sistema de origem|[a-z/]+)", normalized)
-    return _GROUP_WORDS.get(match.group(1)) if match else None
+    if match and match.group(1) in _GROUP_WORDS:
+        return _GROUP_WORDS[match.group(1)]
+    # "Quais vacinas foram mais aplicadas...": a ranking is a grouping, not a total.
+    ranking = _RANKING.search(normalized)
+    return _GROUP_WORDS.get(ranking.group(1)) if ranking else None
 
 
 def semantic_issues(question: str, plan: QueryPlan) -> tuple[list[str], list[str]]:
@@ -310,7 +319,7 @@ def semantic_issues(question: str, plan: QueryPlan) -> tuple[list[str], list[str
 
     # grouping
     requested = _requested_grouping(normalized)
-    if requested and plan.operation == "group" and grouped != requested:
+    if requested and (plan.operation != "group" or grouped != requested):
         issues.append("agrupamento")
     return list(dict.fromkeys(unsupported)), list(dict.fromkeys(issues))
 

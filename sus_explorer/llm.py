@@ -238,6 +238,13 @@ def guard_explicit_geography(question: str, plan: QueryPlan) -> QueryPlan:
     return QueryPlan.model_validate(payload)
 
 
+def _drop_null_defaults(payload: dict) -> dict:
+    """An explicit null in a field that has a default means "not given" ("top_n": null)."""
+    fields = QueryPlan.model_fields
+    return {key: value for key, value in payload.items()
+            if not (value is None and key in fields and fields[key].default is not None)}
+
+
 def _state_name_to_code(payload: dict) -> dict:
     """Map an exact official state name to its code; anything else stays as sent.
 
@@ -300,7 +307,7 @@ class OllamaAnalyst:
                 raise PlannerResponseError()
             payload = json.loads(output)
             if isinstance(payload, dict):
-                payload = _state_name_to_code(payload)
+                payload = _state_name_to_code(_drop_null_defaults(payload))
             return QueryPlan.model_validate(payload)
         except (ValueError, KeyError, TypeError):
             raise PlannerResponseError() from None

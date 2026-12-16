@@ -215,3 +215,51 @@ def test_only_exact_state_names_are_mapped_to_codes():
         with pytest.raises(PlannerResponseError):
             analyst_returning({"status": "ready", "operation": "count", "uf": value, "year": 2026}).plan(
                 "Quantas doses foram aplicadas no Paraná em 2026?")
+
+
+class SequenceClient:
+    """Replays the structured attempt and then the JSON-mode retry."""
+
+    def __init__(self, outputs):
+        self.outputs = list(outputs)
+
+    def chat(self, messages, **kwargs):
+        return self.outputs.pop(0)
+
+
+def test_explicit_null_in_a_defaulted_field_is_not_a_refusal():
+    # Real output (Kaggle v4): the retry was valid except for "top_n": null.
+    outputs = [json.dumps({"status": "needs_clarification", "top_n": 1, "vaccine_text": "covid", "year": 2026}),
+               json.dumps({"status": "needs_clarification", "missing": ["start_month", "end_month"],
+                           "clarification_question": "Quais meses?", "operation": "count", "year": 2026,
+                           "month": None, "start_year": 2026, "uf": "RJ", "vaccine_text": "covid", "sex": "M",
+                           "group_by": None, "top_n": None})]
+    analyst = analyst_returning({})
+    analyst.client = SequenceClient(outputs)
+    result = analyst.plan("Mostre o número de doses contra covid aplicadas em homens no Rio de Janeiro em 2026")
+    assert result.status == "ready" and result.top_n == 20
+    assert (result.uf, result.year, result.month, result.sex, result.vaccine_text) == ("RJ", 2026, None, "M", "covid")
+
+
+@pytest.mark.parametrize("question", [
+    "Quais vacinas foram mais aplicadas na Bahia em 2026?",
+    "Qual vacina teve mais doses no RS em 2026?",
+    "Quais estados aplicaram mais doses em 2026?",
+    "Quais municípios do RS tiveram menos doses em 2026?",
+])
+def test_a_ranking_question_is_never_answered_with_a_total(question):
+    unsupported, issues = semantic_issues(question, plan(year=2026, uf="BA" if "Bahia" in question else None))
+    assert "agrupamento" in issues
+
+
+def test_ranking_released_from_a_slot_clarification_is_still_refused():
+    # Real output (Kaggle v4): a count where a ranking by vaccine was asked.
+    output = {"status": "needs_clarification", "missing": ["year"], "clarification_question": "Qual ano?",
+              "operation": "count", "uf": "BA", "top_n": None}
+    result = analyst_returning(output).plan("Quais vacinas foram mais aplicadas na Bahia em 2026?")
+    assert result.status == "needs_clarification"
+
+
+def test_ranking_with_the_right_grouping_passes():
+    assert semantic_issues("Quais vacinas foram mais aplicadas na Bahia em 2026?",
+                           plan(operation="group", group_by="vaccine", uf="BA", year=2026)) == ([], [])
