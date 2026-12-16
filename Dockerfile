@@ -15,7 +15,6 @@ COPY app.py ./app.py
 COPY sus_explorer ./sus_explorer
 COPY README.md ./README.md
 COPY data/manifests ./data/manifests
-COPY .streamlit ./.streamlit
 
 USER app
 
