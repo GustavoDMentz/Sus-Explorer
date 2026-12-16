@@ -6,6 +6,7 @@ import os
 import shutil
 import uuid
 import re
+import secrets
 from functools import lru_cache
 from pathlib import Path, PureWindowsPath
 
@@ -84,13 +85,16 @@ def schema() -> pa.Schema:
     # Strings preserve official codes (leading zeroes included); dates are kept
     # in ISO form and cast only by controlled DuckDB expressions.
     names = ["record_key", *sorted(allowed_columns())]
-    return pa.schema([(name, pa.string()) for name in names])
+    # cell_key: random 0..255 per record, drawn once at publication. Counts are perturbed
+    # by a function of the sum of the keys of the records counted (see disclosure).
+    return pa.schema([(name, pa.string()) for name in names] + [("cell_key", pa.uint8())])
 
 
 def normalized(row: dict, uf: str) -> dict:
     key, payload, _projection = project(row, uf, csv_source=True)
     values = {name: None for name in SCHEMA.names}
     values["record_key"] = key
+    values["cell_key"] = secrets.randbelow(256)
     for name, value in payload.items():
         values[name] = None if value is None else str(value)
     return values

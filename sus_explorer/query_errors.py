@@ -48,6 +48,9 @@ def classify_query_error(exc: BaseException, *, stage: str) -> QueryFailure:
     if isinstance(exc, RuntimeError) and "Could not connect to PostgreSQL" in str(exc):
         return QueryFailure("DATABASE_UNAVAILABLE", "sql",
             "Não foi possível conectar ao PostgreSQL de leitura.", True)
+    from .disclosure import DisclosureError
+    if isinstance(exc, DisclosureError):
+        return QueryFailure("UNSUPPORTED_GRANULARITY", stage, str(exc))
     if isinstance(exc, ValueError):
         return QueryFailure("INVALID_PLAN", stage,
             "A consulta contém filtros ou combinações não suportadas com segurança.")

@@ -133,6 +133,7 @@ class DuckDBQueryExecutor:
         notices = [disclosure.age_warning(age_min, age_max)] if age_changed else []
         if age_changed:
             plan = plan.model_copy(update={'age_min': age_min, 'age_max': age_max})
+        disclosure.check_age_group(age_min, age_max)
         if plan.operation == 'temporal':
             from .analytics.temporal_query import execute_temporal
             result = execute_temporal(plan, self.execute)
@@ -174,6 +175,7 @@ class DuckDBQueryExecutor:
         suppressed = disclosure.apply(plan.operation, data, self.min_cell_count)
         if suppressed:
             notices.append(disclosure.SUPPRESSION_WARNING.format(k=self.min_cell_count))
+        notices.append(disclosure.PERTURBATION_NOTICE)
         provenance = {'source': 'SI-PNI / Parquet', 'executor': 'duckdb', 'uf_partition': plan.uf,
                       'date_basis': plan.date_basis,
                       'partitions': [str(path.parent.relative_to(path.parents[3])).replace('\\', '/')
@@ -182,7 +184,9 @@ class DuckDBQueryExecutor:
                       'elapsed_seconds': round(time.perf_counter()-started,3), 'microdata_sent_to_llm': False,
                       'age_filter': [plan.age_min, plan.age_max],
                       'disclosure_control': {'min_cell_count': self.min_cell_count, 'suppressed_cells': suppressed,
-                                             'age_band_years': disclosure.AGE_BAND_YEARS},
+                                             'age_band_years': disclosure.AGE_BAND_YEARS,
+                                             'perturbation': disclosure.PERTURBATION_METHOD,
+                                             'max_noise': disclosure.MAX_NOISE},
                       **_source_provenance([by_path[path] for path in paths])}
         if missing:
             notices.insert(0, 'Algumas partições mensais não estavam disponíveis: ' + ', '.join(missing))
@@ -214,14 +218,17 @@ class DuckDBQueryExecutor:
                                f'{end[0] + (end[1] == 12):04d}-{end[1] % 12 + 1:02d}-01'])
             where = ' WHERE ' + ' AND '.join(predicates) if predicates else ''
             if plan.operation == 'count':
-                data = {'doses': connection.execute('SELECT count(*) FROM records' + where, values).fetchone()[0]}
+                count, key = connection.execute('SELECT count(*), coalesce(sum(cell_key), 0) FROM records' + where, values).fetchone()
+                data = {'doses': count, '_cell_key': key}
                 if application and data['doses'] == 0 and len(missing) == len(files):
                     raise FileNotFoundError('Não há dados publicados suficientes para confirmar zero aplicações neste período')
             elif plan.operation == 'group':
                 expression = GROUP.get(plan.group_by)
                 if expression is None: raise ValueError('group_by inválido')
-                total = connection.execute('SELECT count(*) FROM records' + where, values).fetchone()[0]
-                grouped = connection.execute(f'SELECT {expression} AS value, count(*) AS n FROM records{where} GROUP BY 1 ORDER BY n DESC, value NULLS LAST LIMIT ?', [*values, min(plan.top_n, 100)]).fetchall()
+                total, total_key = connection.execute('SELECT count(*), coalesce(sum(cell_key), 0) FROM records' + where, values).fetchone()
+                grouped = connection.execute(f'SELECT {expression} AS value, count(*) AS n, coalesce(sum(cell_key), 0) FROM records{where} GROUP BY 1 ORDER BY n DESC, value NULLS LAST LIMIT ?', [*values, min(plan.top_n, 100)]).fetchall()
+                keys = {value: key for value, _, key in grouped}
+                grouped = [(value, count) for value, count, _ in grouped]
                 rows = [{'value': value, 'count': count} for value, count in grouped]
                 if plan.group_by == 'vaccine':
                     concepts = {value: _concept(value, notices) for value, _ in grouped}
@@ -232,7 +239,10 @@ class DuckDBQueryExecutor:
                              'definition_source': concepts[value].get('definition_source'),
                              'terminology_conflict': bool(concepts[value].get('conflict')),
                              'source_displays': [], 'source_display_variants': 0} for value, count in grouped]
-                data = {'group_by': plan.group_by, 'rows': rows, 'total_after_filters': total}
+                for row, (value, _) in zip(rows, grouped):
+                    row['_cell_key'] = keys[value]
+                data = {'group_by': plan.group_by, 'rows': rows, 'total_after_filters': total,
+                        '_total_cell_key': total_key}
             elif plan.operation == 'timeseries':
                 if application:
                     base_predicates = predicates[:-1]
@@ -242,22 +252,26 @@ class DuckDBQueryExecutor:
                     data = {'rows': []}
                     for year, month in periods:
                         next_year, next_month = year + (month == 12), month % 12 + 1
-                        count = connection.execute('SELECT count(*) FROM records' + base_where,
+                        count, key = connection.execute('SELECT count(*), coalesce(sum(cell_key), 0) FROM records' + base_where,
                             [*base_values, f'{year:04d}-{month:02d}-01',
-                             f'{next_year:04d}-{next_month:02d}-01']).fetchone()[0]
+                             f'{next_year:04d}-{next_month:02d}-01']).fetchone()
                         has_publication = any(y == year and m == month for y, m, _ in available)
-                        data['rows'].append({'period': f'{year}-{month:02d}',
+                        data['rows'].append({'period': f'{year}-{month:02d}', '_cell_key': key,
                                              'doses': count if count or has_publication else None})
                 else:
-                    data = {'rows': [{'period': f'{year}-{month:02d}', 'doses': connection.execute(
-                        'SELECT count(*) FROM read_parquet(?)' + where,
-                        [[str(path) for y, m, path in available if (y, m) == (year, month)], *values]).fetchone()[0]}
-                        for year, month in periods if any((y, m) == (year, month) for y, m, _ in available)]}
+                    data = {'rows': []}
+                    for year, month in periods:
+                        month_paths = [str(path) for y, m, path in available if (y, m) == (year, month)]
+                        if month_paths:
+                            count, key = connection.execute(
+                                'SELECT count(*), coalesce(sum(cell_key), 0) FROM read_parquet(?)' + where, [month_paths, *values]).fetchone()
+                            data['rows'].append({'period': f'{year}-{month:02d}', 'doses': count, '_cell_key': key})
             else:
-                row = connection.execute('''SELECT count(*), quantile_cont(days,0.5), quantile_cont(days,0.9), quantile_cont(days,0.95)
-                    FROM (SELECT date_diff('second', try_cast(dt_vacina AS TIMESTAMP), try_cast(dt_entrada_rnds AS TIMESTAMP))/86400.0 AS days
+                row = connection.execute('''SELECT count(*), quantile_cont(days,0.5), quantile_cont(days,0.9), quantile_cont(days,0.95), coalesce(sum(cell_key), 0)
+                    FROM (SELECT date_diff('second', try_cast(dt_vacina AS TIMESTAMP), try_cast(dt_entrada_rnds AS TIMESTAMP))/86400.0 AS days, cell_key
                     FROM records''' + where + ''') WHERE days >= 0''', values).fetchone()
-                data = dict(zip(('n_valid','median_days','p90_days','p95_days'), (row[0], *(round(v,3) if v is not None else None for v in row[1:]))))
+                data = dict(zip(('n_valid','median_days','p90_days','p95_days'), (row[0], *(round(v,3) if v is not None else None for v in row[1:4]))))
+                data['_cell_key'] = row[4]
         finally:
             connection.close()
         return data

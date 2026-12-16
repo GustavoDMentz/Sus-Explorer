@@ -36,7 +36,9 @@ def test_vaccine_and_sex_filters_use_published_local_partition(tmp_path, monkeyp
         row = {"co_documento": f"synthetic-{index}", "co_vacina": "9" if index < 6 else "33",
                "dt_vacina": "2026-11-01", "co_municipio_estabelecimento": "4314902",
                "sg_uf_estabelecimento": "RS", "tp_sexo_paciente": "F" if index < 6 else "M"}
-        records.append(normalized(row, "RS"))
+        # Neutral cell keys (14 each: sums 84 and 168 give zero noise), so the filter
+        # semantics are checked on exact counts; perturbation is tested elsewhere.
+        records.append(normalized(row, "RS") | {"cell_key": 14})
     pq.write_table(pa.Table.from_pylist(records, schema=SCHEMA), path)
     metadata = {"partition": "ano=2026/mes=11/uf=RS", "storage": "parquet",
                 "source_rows": 12, "parquet_rows": 12, "parquet_path": str(path),

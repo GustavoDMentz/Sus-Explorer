@@ -18,7 +18,7 @@ def test_application_date_reads_later_published_records(tmp_path, monkeypatch):
         path = folder / "data.parquet"
         rows = [normalized({"co_documento": f"{month}-{index}", "co_vacina": "9",
                             "dt_vacina": date, "sg_uf_estabelecimento": "RS",
-                            "co_municipio_estabelecimento": "4314902"}, "RS")
+                            "co_municipio_estabelecimento": "4314902"}, "RS") | {"cell_key": 14}  # zero noise
                 for index, date in enumerate(dates)]
         pq.write_table(pa.Table.from_pylist(rows, schema=SCHEMA), path)
         publications[f"ano=2026/mes={month:02d}/uf=RS"] = {
