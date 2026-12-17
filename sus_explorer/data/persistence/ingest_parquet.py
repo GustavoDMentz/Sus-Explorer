@@ -7,6 +7,10 @@ import hashlib
 import json
 import uuid
 from collections import Counter, deque
+import multiprocessing
+import signal
+import threading
+import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -68,6 +72,36 @@ def _open_private(path: Path):
 def _competence_end(year: int, month: int) -> str:
     """First day after the competence month, ISO formatted."""
     return f"{year + (month == 12):04d}-{month % 12 + 1:02d}-01"
+
+
+def _die_with_parent(parent: int) -> None:
+    """Pool initializer: end this worker as soon as the importer is gone."""
+    try:  # Linux: the kernel kills the worker when its parent dies.
+        import ctypes
+        ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
+    except (OSError, AttributeError):
+        pass
+    if os.getppid() != parent:  # died before prctl took effect
+        os._exit(1)
+
+    def watch() -> None:  # portable fallback
+        while os.getppid() == parent:
+            time.sleep(1)
+        os._exit(1)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
+def worker_pool(workers: int) -> ProcessPoolExecutor:
+    """Transformation workers that cannot outlive the importer (SW-16).
+
+    After the importer was killed, forked workers kept the inherited database
+    socket (and so the advisory lock) and blocked forever on the pool's pipes,
+    whose ends every worker also holds. Spawned workers do not inherit the
+    socket, and the initializer ends each worker when its parent goes away.
+    """
+    return ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"),
+                               initializer=_die_with_parent, initargs=(os.getpid(),))
 
 
 def _transform_chunk(rows: list[tuple[int, dict]], selected: frozenset[str],
@@ -222,7 +256,7 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
                     if progress and source_lines % 10000 == 0:
                         progress(source_lines)
             else:
-                with ProcessPoolExecutor(max_workers=workers) as pool:
+                with worker_pool(workers) as pool:
                     pending = deque()
                     chunk = []
                     for row in reader:
