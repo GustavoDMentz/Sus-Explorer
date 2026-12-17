@@ -20,4 +20,4 @@ O PR registra o estado ("migração não concluída: 2 de 2.187 partições inge
 
 - Ingestão a partir da fonte oficial, sem depender do espelho de terceiros.
 - A carga nacional não chegou a ser concluída nessa arquitetura; 19 dias depois ela foi substituída (ADR-0002).
-- Tabelas desta fase (`immunization_records`, `datasus_raw_records`, `acquisition_jobs`) continuam no esquema sem uso pela ingestão atual.
+- As tabelas desta fase (`datasus_raw_records`, revisões, observações, `immunization_records`, `acquisition_jobs`) ficaram no esquema sem uso. A migração 020 as remove quando estão vazias; um banco com linhas dessa fase as mantém e recebe um aviso.

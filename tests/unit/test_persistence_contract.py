@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
 
 import psycopg
 import pytest
@@ -9,11 +8,7 @@ import pytest
 from sus_explorer.data.persistence import database
 from sus_explorer.data.persistence.migrate import MIGRATIONS
 from sus_explorer.data.persistence import operational_events
-from sus_explorer.data.persistence.repositories import (
-    ImmunizationProjection,
-    IngestionRunRepository,
-    OperationalPersistence,
-)
+from sus_explorer.data.persistence.repositories import IngestionRunRepository
 from sus_explorer.data.persistence.validation import (
     JSON_MAX_DEPTH,
     PAYLOAD_MAX_BYTES,
@@ -184,19 +179,6 @@ def test_repository_rejects_identifiers_before_database_access():
             source="x" * 129,
             resource_type="immunization",
             source_resource_id="resource",
-        )
-
-    persistence = OperationalPersistence(NoDatabase())
-    with pytest.raises(ValueError, match="allowed size"):
-        persistence.save_immunization(
-            source="synthetic",
-            resource_type="immunization",
-            source_resource_id="resource",
-            record_key="x" * 1025,
-            payload={"value": 1},
-            fetched_at=datetime.now(timezone.utc),
-            ingestion_run_id=1,
-            projection=ImmunizationProjection(),
         )
 
 
