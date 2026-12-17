@@ -31,15 +31,25 @@ As decisões de arquitetura, com a evidência e o que cada uma custou, estão em
 
 ## Instalação e execução
 
-Use Docker Engine e Compose v2. Copie `.env.example` para `.env` e defina seis senhas distintas: `POSTGRES_PASSWORD`, `POSTGRES_MIGRATOR_PASSWORD`, `POSTGRES_INGEST_PASSWORD`, `POSTGRES_HISTORY_PASSWORD`, `POSTGRES_INDEXER_PASSWORD` e `POSTGRES_READER_PASSWORD`, além de `SUS_CELL_KEY_SECRET` (32 ou mais caracteres aleatórios, por exemplo `openssl rand -hex 32`). O `.env` não é versionado.
+Requisitos: Docker Engine e Compose v2, e cerca de 10 GiB livres por competência nacional durante a importação. No Windows, use o WSL. Uma instalação nova, do zero até a primeira resposta:
 
-Os contêineres da aplicação rodam sem root, com o usuário `APP_UID:APP_GID` (padrão 1000:1000). Crie as pastas de dados antes do primeiro início, para que pertençam a esse usuário:
-
-```powershell
-mkdir -p data/raw data/parquet data/staging/duckdb-tmp
-docker compose up -d --build
-docker compose ps
+```bash
+scripts/setup.sh
 ```
+
+O script cria o `.env` com seis senhas e o `SUS_CELL_KEY_SECRET` aleatórios (permissão 600; nunca sobrescreve um `.env` existente) e as pastas `data/raw`, `data/parquet` e `data/staging/duckdb-tmp`, que pertencem ao seu usuário, o mesmo que roda os contêineres (`APP_UID:APP_GID`). Guarde uma cópia do `.env` junto dos backups. Depois, suba os serviços:
+
+```bash
+docker compose up -d --build
+```
+
+Importe a competência mais recente do catálogo (baixa, confere e publica as 27 UFs; veja Aquisição assistida):
+
+```bash
+scripts/acquire_month.sh 2026 11
+```
+
+Para as respostas jurídicas do RAG, prepare os três textos oficiais (Constituição, Leis 8.080 e 8.142) a partir das URLs da Câmara e aprove cada um pelo hash exibido (ver RAG e inteligência artificial). Com um backup PostgreSQL, a restauração também serve.
 
 A GPU é opcional: `docker compose -f compose.yaml -f compose.gpu.yaml up -d`.
 
@@ -53,7 +63,7 @@ Desta versão em diante: acrescente `SUS_CELL_KEY_SECRET` ao `.env` antes de imp
 4. `docker compose up -d --build` aplica as migrações pendentes. A 020 remove as tabelas da fase PostgreSQL analítica (ADR-0001) quando estão vazias; se o seu banco tiver linhas dessa fase, elas ficam e o log do `migrate` avisa.
 5. Reimporte todas as competências (`ingest-csv --force`). Partições publicadas antes desta versão são recusadas: não têm hash de integridade nem a chave de célula usada na proteção de privacidade, e um hash calculado agora não provaria nada sobre o passado. `python -m sus_explorer.data.persistence.integrity_report` lista o que falta reimportar. Depois apague os arquivos antigos: `docker compose run --rm purge --scope stale_files --older-than-days 1 --reason "limpeza apos atualizacao" --execute`. Rejeitados gravados por versões anteriores contêm linhas completas e são removidos por esse comando.
 
-Abra <http://localhost:8501>. O Compose inicializa PostgreSQL e Ollama, aplica as migrations, prepara os modelos, confere o índice vetorial a partir dos documentos já persistidos e inicia a aplicação. Nenhum CSV ou documento é importado de arquivo no boot. Em uma instalação nova, restaure a base documental a partir de um backup PostgreSQL antes de esperar respostas jurídicas do RAG. `postgres_data_v2` e `ollama_data` são volumes persistentes; evite `docker compose down -v`. Para diagnóstico, use `docker compose logs migrate index-docs app` e `python -m sus_explorer.diagnose` no ambiente configurado.
+Abra <http://localhost:8501>. O Compose inicializa PostgreSQL e Ollama, aplica as migrations, prepara os modelos, confere o índice vetorial a partir dos documentos já persistidos e inicia a aplicação. Nenhum CSV ou documento é importado de arquivo no boot. Em uma instalação nova, prepare e aprove os textos jurídicos (ou restaure um backup PostgreSQL) antes de esperar respostas jurídicas do RAG. `postgres_data_v2` e `ollama_data` são volumes persistentes; evite `docker compose down -v`. Para diagnóstico, use `docker compose logs migrate index-docs app` e `python -m sus_explorer.diagnose` no ambiente configurado.
 
 ## Configuração
 
@@ -63,7 +73,7 @@ Abra <http://localhost:8501>. O Compose inicializa PostgreSQL e Ollama, aplica a
 
 O catálogo `data/manifests/opendatasus-pni-2026-11-25.json` registra competência, identificador do recurso, URL, tamanho e disponibilidade observada. Essas observações não comprovam integridade ou cobertura do CSV local. O arquivo mensal é nacional; a partição usa a UF do estabelecimento. A atualização manual de metadados oficiais pode ser feita pelo botão da interface ou pelo catalogador:
 
-```powershell
+```bash
 python -m sus_explorer.data.remote.opendatasus_catalog --years 2026 --manifest data/manifests/opendatasus-pni-2026-11-25.json
 ```
 
@@ -83,13 +93,13 @@ O serviço `acquire` (só internet, sem banco) baixa o ZIP da URL do catálogo p
 
 Para novembro de 2026, coloque o CSV em `data/raw/vaccination/2026/11/2026-11.csv`. Não é preciso baixar ou descompactar nada pelo aplicativo. Após iniciar a stack, importe as UFs desejadas:
 
-```powershell
+```bash
 docker compose run --rm ingest-csv --catalog data/manifests/opendatasus-pni-2026-11-25.json --year 2026 --month 11 --ufs RS SC
 ```
 
 Para importar todas as UFs, forneça as 27 siglas em `--ufs`; cada UF solicitada precisa ter registros no arquivo. O arquivo já presente em `data/raw/vacinacao_nov_2026.csv` também pode ser usado sem mover ou copiar dados:
 
-```powershell
+```bash
 docker compose run --rm ingest-csv --catalog data/manifests/opendatasus-pni-2026-11-25.json --year 2026 --month 11 --ufs RS --file /data/raw/vacinacao_nov_2026.csv
 ```
 
@@ -109,7 +119,7 @@ O OpenDataSUS não publica checksum nem assinatura. O ETag do S3 é derivado de 
 
 `purge` é uma simulação até receber `--execute` e registra o motivo em `datasus_purge_audit`:
 
-```powershell
+```bash
 docker compose run --rm purge --scope partition --partition ano=2026/mes=11/uf=RS --reason "retirada solicitada pela fonte"
 docker compose run --rm purge --scope stale_files --older-than-days 30 --reason "versoes antigas"
 ```
@@ -132,7 +142,7 @@ A **consulta por filtros** (página Explorar) monta o plano direto de campos esc
 
 Textos jurídicos novos são apenas preparados; a publicação exige que uma pessoa revise e aprove o hash:
 
-```powershell
+```bash
 docker compose run --rm index-docs python -m sus_explorer.data.persistence.ingest_official_knowledge
 docker compose run --rm index-docs python -m sus_explorer.data.persistence.ingest_official_knowledge --approve <sha256>
 ```
@@ -151,10 +161,12 @@ O aplicativo usa credenciais PostgreSQL de leitura. SQL analítico é gerado de 
 
 ## Testes
 
-```powershell
-.\.venv\Scripts\python.exe -m pytest tests -q
+```bash
+python -m pytest tests -q
 docker compose --env-file .env config --quiet
 ```
+
+No Windows sem WSL, use `.\.venv\Scripts\python.exe -m pytest tests -q`.
 
 Testes com PostgreSQL descartável requerem `SUS_EXPLORER_TEST_DB=1` e nome de banco terminado em `_test`; E2E com Ollama também é opcional. O CI roda três jobs (testes com PostgreSQL 17, auditoria de dependências e código, e contêineres com isolamento, Trivy e backup). `scripts/github_protection.sh --verify` confere se a `master` exige esses checks, inclusive de administradores. Aprovação de outra pessoa não é exigida: quem tem escrita pode publicar por PR ou, depois de os checks ficarem verdes numa branch, com `git push origin <branch>:master`. Os testes isolados exercitam ingestão sintética, Parquet, consultas, RAG e interface, mas não comprovam a importação completa do CSV real nem substituem uma verificação com os serviços em execução.
 
