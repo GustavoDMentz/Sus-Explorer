@@ -143,10 +143,14 @@ class DuckDBQueryExecutor:
         if plan.operation not in {'count', 'group', 'timeseries', 'latency'}:
             raise ValueError('Operação não suportada')
         started = time.perf_counter()
-        periods = (list(months(plan.start_year, plan.start_month, plan.end_year, plan.end_month))
-                   if plan.operation == 'timeseries' else
-                   [(plan.year, plan.month)] if plan.month else
-                   [(plan.year, month) for month in range(1, 13)])
+        # A complete interval always wins: count, group and latency over "July to
+        # December" must not fall back to the whole year (SW-15).
+        if plan.operation == 'timeseries' or plan.has_interval():
+            periods = list(months(plan.start_year, plan.start_month, plan.end_year, plan.end_month))
+        elif plan.year is None:
+            raise ValueError('Informe o ano ou um intervalo mensal completo')
+        else:
+            periods = [(plan.year, plan.month)] if plan.month else [(plan.year, month) for month in range(1, 13)]
         selected_ufs = [plan.uf] if plan.uf else sorted(UFS)
         files = [(year, month, f'ano={year}/mes={month:02d}/uf={uf}')
                  for year, month in periods for uf in selected_ufs]

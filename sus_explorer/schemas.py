@@ -210,4 +210,28 @@ class QueryPlan(BaseModel):
 
         if self.operation is None:
             raise ValueError("Plano ready exige operation.")
+        if self.operation in ("count", "group", "latency"):
+            self.validate_aggregate_interval()
         return self
+
+    def validate_aggregate_interval(self) -> None:
+        """An aggregate over months either names one period or one complete interval.
+
+        A partial interval, or one that disagrees with year/month, has no single
+        meaning; executing it would silently count a different period.
+        """
+        names = ("start_year", "start_month", "end_year", "end_month")
+        given = [getattr(self, name) is not None for name in names]
+        if not any(given):
+            return
+        if not all(given):
+            raise ValueError("Monthly interval requires start_year, start_month, end_year and end_month")
+        monthly_interval_months(self.start_year, self.start_month, self.end_year, self.end_month)
+        if self.month is not None:
+            raise ValueError("Choose month or a monthly interval, not both")
+        if self.year is not None and not self.start_year <= self.year <= self.end_year:
+            raise ValueError("year lies outside the monthly interval")
+
+    def has_interval(self) -> bool:
+        return all(getattr(self, name) is not None for name in
+                   ("start_year", "start_month", "end_year", "end_month"))

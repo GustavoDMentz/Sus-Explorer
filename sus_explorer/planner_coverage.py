@@ -37,6 +37,12 @@ _TEXT_RANGE = re.compile(
     rf"(?P<end>{_MONTH_NAME})\s+de\s+(?P<year>20\d{{2}})\b"
 )
 _NUMERIC_PERIOD = re.compile(r"\b(?P<month>0?[1-9]|1[0-2])[./-](?P<year>20\d{2})\b")
+_ORDINAL = {"primeiro": 1, "1o": 1, "1": 1, "segundo": 2, "2o": 2, "2": 2,
+            "terceiro": 3, "3o": 3, "3": 3, "quarto": 4, "4o": 4, "4": 4}
+_SEMESTER = re.compile(r"\b(?P<n>primeiro|segundo|1o|2o|1|2)\s+semestre\s+de\s+(?P<year>20\d{2})\b")
+_QUARTER = re.compile(
+    r"\b(?P<n>primeiro|segundo|terceiro|quarto|ultimo|1o|2o|3o|4o|1|2|3|4)\s+trimestre\s+de\s+(?P<year>20\d{2})\b"
+)
 _YEAR = re.compile(r"\b(20\d{2})\b")
 
 
@@ -54,7 +60,26 @@ def _explicit_periods(question: str) -> set[tuple[int, int]]:
                    for month in (match["start"], match["end"]))
     periods.update((int(match["year"]), int(match["month"]))
                    for match in _NUMERIC_PERIOD.finditer(normalized))
+    # Semesters and quarters are intervals: only their first and last months matter.
+    for match in _SEMESTER.finditer(normalized):
+        first = 1 if _ORDINAL[match["n"]] == 1 else 7
+        periods.update({(int(match["year"]), first), (int(match["year"]), first + 5)})
+    for match in _QUARTER.finditer(normalized):
+        quarter = 4 if match["n"] == "ultimo" else _ORDINAL[match["n"]]
+        first = 3 * quarter - 2
+        periods.update({(int(match["year"]), first), (int(match["year"]), first + 2)})
     return periods
+
+
+def _explicit_interval(question: str) -> tuple[tuple[int, int], tuple[int, int]] | None:
+    """The one interval the question names (a range, semester or quarter), if exactly one."""
+    normalized = _normalize(question)
+    matches = (list(_TEXT_RANGE.finditer(normalized)) + list(_SEMESTER.finditer(normalized))
+               + list(_QUARTER.finditer(normalized)))
+    periods = _explicit_periods(question)
+    if len(matches) != 1 or len(periods) != 2:
+        return None
+    return min(periods), max(periods)
 
 
 def _period_issues(question: str, normalized: str, plan: QueryPlan) -> list[str]:
@@ -71,10 +96,18 @@ def _period_issues(question: str, normalized: str, plan: QueryPlan) -> list[str]
                 end = (plan.end_year, plan.end_month)
                 if any(not start <= period <= end for period in periods) or start != min(periods) or end != max(periods):
                     issues.append("período")
+        elif plan.has_interval():
+            # An aggregate over an interval must cover exactly the months asked.
+            if ((plan.start_year, plan.start_month) != min(periods)
+                    or (plan.end_year, plan.end_month) != max(periods)):
+                issues.append("período")
         elif len(periods) != 1 or (plan.year, plan.month) != next(iter(periods)):
             issues.append("período")
     elif years:
-        if monthly:
+        if not monthly and plan.has_interval():
+            # The question names only a year: an interval inside it is invented.
+            issues.append("período")
+        elif monthly:
             if any(plan.start_year is None or plan.end_year is None or
                    not plan.start_year <= year <= plan.end_year for year in years):
                 issues.append("ano")
@@ -331,7 +364,7 @@ _SLOT_LABELS = re.compile(
 
 
 def fill_explicit_slots(question: str, plan: QueryPlan) -> QueryPlan:
-    """Fill a count/group plan's year, month and UF when the question states exactly one.
+    """Fill a count/group plan's year, month, interval and UF when the question states exactly one.
 
     Calibrates a small model that asks for data the question already gives
     ("Doses por sexo em Minas Gerais em abril de 2026" -> "de qual ano?"). The
@@ -362,6 +395,17 @@ def fill_explicit_slots(question: str, plan: QueryPlan) -> QueryPlan:
         elif (plan.month is None and not periods and len(years) == 1
               and not re.search(rf"\b(?:{_MONTH_NAME})\b", normalized)):
             payload["year"] = next(iter(years))
+    interval_fields = ("start_year", "start_month", "end_year", "end_month")
+    partial = [name for name in interval_fields if getattr(plan, name) is not None]
+    if (partial and len(partial) < 4 and _explicit_interval(question) is None
+            and all(name.endswith("year") and getattr(plan, name) == payload["year"] for name in partial)):
+        # A half-filled interval that only repeats the year carries no restriction;
+        # the result still has to pass the two-way coverage check below.
+        for name in partial:
+            payload[name] = None
+    if (plan.month is None and all(getattr(plan, name) is None for name in interval_fields)
+            and (interval := _explicit_interval(question))):
+        (payload["start_year"], payload["start_month"]), (payload["end_year"], payload["end_month"]) = interval
     if plan.uf is None and plan.group_by != "uf":
         states = _mentioned_states(question, normalized)
         if len(states) == 1:
@@ -374,7 +418,7 @@ def fill_explicit_slots(question: str, plan: QueryPlan) -> QueryPlan:
         return plan
     if clarifying:
         unsupported, issues = semantic_issues(question, candidate)
-        if unsupported or issues or candidate.year is None:
+        if unsupported or issues or (candidate.year is None and not candidate.has_interval()):
             return plan
     return candidate
 
