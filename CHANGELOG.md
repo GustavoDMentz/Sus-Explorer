@@ -27,6 +27,7 @@ Correções da auditoria de engenharia de software (achados SW-xx).
 **Operação e manutenção**
 - Workers da ingestão morrem junto com o importador; a trava não fica presa.
 - A integridade dos Parquets não é recalculada a cada reinício quando o arquivo não mudou.
+- O identificador de cada registro é gravado uma vez só; partições novas ficam até ~45% menores, e as antigas continuam válidas.
 - Tema claro fixo e página em pt-BR.
 - Vocabulário único de estados e meses; `SUSExplorer.ask` dividido em fluxos; configuração documentada.
 - Registro de decisões em `docs/adr/` e modelo de PR.

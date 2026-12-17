@@ -12,7 +12,7 @@ from .data.remote.opendatasus_catalog import discover
 from .data.parquet_store import published_path, stat_signature
 from .data.csv_source import UFS
 import pyarrow.parquet as pq
-from .data.parquet_store import SCHEMA
+from .data.parquet_store import LEGACY_COLUMNS, SCHEMA
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +56,7 @@ def published_partitions(*, connect_db, labels: list[str] | None = None) -> dict
         try:
             parquet = pq.ParquetFile(path)
             if (parquet.metadata.num_rows != record["records_inserted"]
-                    or set(parquet.schema_arrow.names) != set(SCHEMA.names)):
+                    or set(parquet.schema_arrow.names) not in (set(SCHEMA.names), set(LEGACY_COLUMNS))):
                 logger.warning("parquet_publication_mismatch partition=%s", label)
                 continue
         except (OSError, ValueError) as exc:

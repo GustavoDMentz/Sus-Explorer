@@ -167,3 +167,13 @@ def test_reimporting_the_same_records_reproduces_the_perturbation_keys(monkeypat
     monkeypatch.setenv("SUS_CELL_KEY_SECRET", "curto")
     with pytest.raises(RuntimeError, match="SUS_CELL_KEY_SECRET"):
         cell_key("doc-1")
+
+
+def test_identifier_is_stored_once_and_legacy_partitions_stay_valid():
+    # SW-19: co_documento was stored twice (also as record_key).
+    from sus_explorer.data.parquet_store import LEGACY_COLUMNS, SCHEMA, normalized
+
+    row = normalized({"co_documento": "doc-1", "co_vacina": "9", "dt_vacina": "2026-05-10",
+                      "sg_uf_estabelecimento": "RS", "co_municipio_estabelecimento": "4314902"}, "RS")
+    assert "co_documento" not in SCHEMA.names and "co_documento" not in row and row["record_key"] == "doc-1"
+    assert LEGACY_COLUMNS == set(SCHEMA.names) | {"co_documento"}

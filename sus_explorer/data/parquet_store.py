@@ -87,7 +87,8 @@ def _digest(path: str, _inode: int, _size: int, _mtime_ns: int, _ctime_ns: int) 
 def schema() -> pa.Schema:
     # Strings preserve official codes (leading zeroes included); dates are kept
     # in ISO form and cast only by controlled DuckDB expressions.
-    names = ["record_key", *sorted(allowed_columns())]
+    # co_documento is stored once, as record_key (SW-19: the copy was ~37% of the file).
+    names = ["record_key", *sorted(allowed_columns() - {"co_documento"})]
     # cell_key: 0..255 per record, a secret keyed hash of its identifier (see cell_key()).
     # Counts are perturbed by a function of the sum of the keys counted (see disclosure).
     return pa.schema([(name, pa.string()) for name in names] + [("cell_key", pa.uint8())])
@@ -117,11 +118,14 @@ def normalized(row: dict, uf: str) -> dict:
     values["record_key"] = key
     values["cell_key"] = cell_key(key)
     for name, value in payload.items():
-        values[name] = None if value is None else str(value)
+        if name in values:
+            values[name] = None if value is None else str(value)
     return values
 
 
 SCHEMA = schema()
+# Partitions published before SW-19 also carry co_documento; they remain valid.
+LEGACY_COLUMNS = frozenset(SCHEMA.names) | {"co_documento"}
 
 
 class PartitionWriter:
