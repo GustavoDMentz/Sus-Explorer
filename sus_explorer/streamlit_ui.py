@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import streamlit as st
+import streamlit.components.v1 as components
 
 
 def install_app_shell() -> None:
@@ -133,6 +134,10 @@ def install_app_shell() -> None:
         """,
         unsafe_allow_html=True,
     )
+    # Screen readers pick pronunciation from <html lang>; Streamlit serves "en" (SW-33).
+    # The component iframe has the app's origin, so it can set the parent's attribute.
+    components.html("<script>window.parent.document.documentElement.lang = 'pt-BR';</script>",
+                    height=0)
 
 
 def metric_card(label: str, value: str, note: str = "", *, theme: str = "blue", icon: str = "calendar_month") -> None:
@@ -165,6 +170,26 @@ def query_loading() -> None:
         '<span>Consultando os dados do SUS...</span></div>',
         unsafe_allow_html=True,
     )
+
+
+SERVICE_GUIDANCE = {
+    "MODEL_UNAVAILABLE": ("O modelo de linguagem (Ollama) não respondeu. Use **Consultar por filtros "
+                          "(funciona sem IA)**, acima do campo de pergunta. Para religar o modelo, "
+                          "quem administra o sistema verifica o serviço `ollama` com `docker compose ps`."),
+    "MODEL_TIMEOUT": ("O modelo de linguagem demorou demais para responder. Tente de novo em instantes ou use "
+                      "**Consultar por filtros (funciona sem IA)**."),
+    "MODEL_FAILURE": ("O modelo de linguagem falhou nesta pergunta. Use **Consultar por filtros "
+                      "(funciona sem IA)** ou reformule a pergunta."),
+    "DATABASE_UNAVAILABLE": ("O banco de dados não respondeu, então nenhuma consulta pode ser feita agora. "
+                             "Quem administra o sistema pode rodar `python -m sus_explorer.diagnose`."),
+}
+
+
+def service_guidance(payload: dict) -> str:
+    """What the user can do about an unavailable service, with the code for whoever administers it."""
+    code = (payload.get("failure") or {}).get("code") or "QUERY_FAILED"
+    text = SERVICE_GUIDANCE.get(code, "Um serviço necessário está indisponível.")
+    return f"{text} Código: `{code}`."
 
 
 def status_message(payload: dict) -> tuple[str, str]:

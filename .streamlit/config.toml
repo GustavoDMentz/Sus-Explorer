@@ -1,4 +1,7 @@
 [theme]
+# Tema claro fixo: o CSS de streamlit_ui.py usa texto escuro. A variante escura
+# deixava sugestões e texto digitado com contraste de 1,05:1 (SW-33).
+base = "light"
 primaryColor = "#087E8B"
 backgroundColor = "#F7FAFC"
 secondaryBackgroundColor = "#E9F2F4"
@@ -7,15 +10,6 @@ font = "sans serif"
 
 [theme.sidebar]
 backgroundColor = "#EDF4F6"
-
-[theme.dark]
-primaryColor = "#69D2DC"
-backgroundColor = "#101F2B"
-secondaryBackgroundColor = "#1B3340"
-textColor = "#EAF2F5"
-
-[theme.dark.sidebar]
-backgroundColor = "#172B37"
 
 [server]
 # O app não tem autenticação: escuta só no próprio computador. Para expor,
