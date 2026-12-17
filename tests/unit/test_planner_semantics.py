@@ -252,14 +252,45 @@ def test_a_ranking_question_is_never_answered_with_a_total(question):
     assert "agrupamento" in issues
 
 
-def test_ranking_released_from_a_slot_clarification_is_still_refused():
-    # Real output (Kaggle v4): a count where a ranking by vaccine was asked.
+def test_ranking_planned_as_a_count_never_runs_as_a_total():
+    # Real output (Kaggle v4): a count where a ranking by vaccine was asked. It used to be
+    # refused; since SW-26 the stated grouping repairs it into exactly the ranking asked.
     output = {"status": "needs_clarification", "missing": ["year"], "clarification_question": "Qual ano?",
               "operation": "count", "uf": "BA", "top_n": None}
     result = analyst_returning(output).plan("Quais vacinas foram mais aplicadas na Bahia em 2026?")
-    assert result.status == "needs_clarification"
+    assert result.operation != "count"
+    assert (result.status, result.operation, result.group_by, result.uf, result.year) == (
+        "ready", "group", "vaccine", "BA", 2026)
 
 
 def test_ranking_with_the_right_grouping_passes():
     assert semantic_issues("Quais vacinas foram mais aplicadas na Bahia em 2026?",
                            plan(operation="group", group_by="vaccine", uf="BA", year=2026)) == ([], [])
+
+
+@pytest.mark.parametrize("question, model_plan, group_by", [
+    # Real model outputs from the audit run (SW-26): ranking planned as a total, or an invalid dimension.
+    ("Quais vacinas foram mais aplicadas na Bahia em 2025?",
+     {"operation": "count", "uf": "BA", "year": 2025}, "vaccine"),
+    ("Quais foram as vacinas mais aplicadas no RS em 2025?",
+     {"operation": "group", "group_by": "vaccine_text", "uf": "RS", "year": 2025}, "vaccine"),
+    ("Doses por estado em novembro de 2026",
+     {"operation": "count", "year": 2026, "month": 11}, "uf"),
+])
+def test_requested_grouping_repairs_the_plan_and_passes_coverage(question, model_plan, group_by):
+    from sus_explorer.planner_coverage import semantic_issues
+    from sus_explorer.semantic_normalizer import normalize_plan
+
+    plan = normalize_plan(question, QueryPlan(**model_plan))
+    assert (plan.operation, plan.group_by) == ("group", group_by)
+    assert semantic_issues(question, plan) == ([], [])
+
+
+def test_a_valid_but_different_grouping_is_kept_and_flagged():
+    from sus_explorer.planner_coverage import semantic_issues
+    from sus_explorer.semantic_normalizer import normalize_plan
+
+    question = "Doses por estado em novembro de 2026"
+    plan = normalize_plan(question, QueryPlan(operation="group", group_by="sex", year=2026, month=11))
+    assert plan.group_by == "sex"
+    assert "agrupamento" in semantic_issues(question, plan)[1]

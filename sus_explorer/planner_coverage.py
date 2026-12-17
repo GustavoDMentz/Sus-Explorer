@@ -251,8 +251,14 @@ def _mentioned_vaccines(question: str, normalized: str) -> tuple[set[str], set[s
 
 
 _RANKING = re.compile(
-    r"\b(?:quais|qual|que)\s+(?:os\s+|as\s+)?(vacinas?|imunizantes?|estados?|ufs?|municipios?|cidades?)\b"
+    r"\b(?:quais|qual|que)\s+(?:foram\s+|sao\s+)?(?:os\s+|as\s+)?"
+    r"(vacinas?|imunizantes?|imunobiologicos?|estados?|ufs?|municipios?|cidades?)\b"
     r"[^?.]*\b(?:mais|menos|maior|menor|maiores|menores)\b")
+# "Vacinas mais aplicadas", "municípios com mais doses": a ranking without "quais".
+_RANKED_SUBJECT = re.compile(
+    r"\b(vacinas?|imunizantes?|imunobiologicos?|estados?|ufs?|municipios?|cidades?)\s+"
+    r"(?:com\s+)?(?:mais|maior(?:es)?)\b")
+GROUP_DIMENSIONS = frozenset(_GROUP_WORDS.values())
 
 
 def _requested_grouping(normalized: str) -> str | None:
@@ -261,8 +267,13 @@ def _requested_grouping(normalized: str) -> str | None:
     if match and match.group(1) in _GROUP_WORDS:
         return _GROUP_WORDS[match.group(1)]
     # "Quais vacinas foram mais aplicadas...": a ranking is a grouping, not a total.
-    ranking = _RANKING.search(normalized)
+    ranking = _RANKING.search(normalized) or _RANKED_SUBJECT.search(normalized)
     return _GROUP_WORDS.get(ranking.group(1)) if ranking else None
+
+
+def requested_grouping(question: str) -> str | None:
+    """The grouping a question asks for; the one definition the planner and the check share."""
+    return _requested_grouping(_normalize(question))
 
 
 def semantic_issues(question: str, plan: QueryPlan) -> tuple[list[str], list[str]]:
