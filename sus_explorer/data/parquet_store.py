@@ -33,10 +33,6 @@ def root(*, create: bool = True) -> Path:
     return path
 
 
-def partition_path(year: int, month: int, uf: str) -> Path:
-    return root(create=False) / f"ano={year:04d}" / f"mes={month:02d}" / f"uf={uf}" / "data.parquet"
-
-
 def published_path(metadata: dict) -> Path | None:
     """Resolve a committed file only within its declared partition on the data volume."""
     label = metadata.get("partition", "")

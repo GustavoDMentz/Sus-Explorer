@@ -147,14 +147,6 @@ def discover_years(*, opener: Opener | None = None) -> list[int]:
     return years
 
 
-def discover_all(*, check_files: bool = True, search_opener: Opener | None = None,
-                 page_opener: Opener | None = None, head_opener: Opener | None = None) -> dict:
-    """Discover every currently listed SI-PNI year without hard-coded dates."""
-    years = discover_years(opener=search_opener)
-    return discover(years, check_files=check_files, page_opener=page_opener,
-                    head_opener=head_opener) | {"years_discovered": years}
-
-
 def extract_resources(page: str, year: int) -> list[dict]:
     """Lista os ZIPs CSV mensais de ``year`` presentes na página.
 

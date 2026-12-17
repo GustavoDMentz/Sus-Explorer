@@ -83,20 +83,3 @@ def record_query(*, query_id: UUID, plan, executor: str, status: str,
         if own_connection:
             connection.close()
 
-
-def recent_queries(*, limit: int = 20, connection=None) -> list[dict]:
-    if type(limit) is not int or not 1 <= limit <= 100:
-        raise ValueError("Invalid query history limit")
-    own_connection = connection is None
-    if own_connection:
-        connection = connect_history()
-    try:
-        return connection.execute(
-            """SELECT id, executed_at, operation, parameters, executor, status,
-                      duration_ms, provenance, result_ref
-               FROM query_history ORDER BY executed_at DESC, id DESC LIMIT %s""",
-            (limit,),
-        ).fetchall()
-    finally:
-        if own_connection:
-            connection.close()

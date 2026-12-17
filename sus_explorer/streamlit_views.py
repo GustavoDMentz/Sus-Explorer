@@ -1,7 +1,6 @@
 """Presentation of aggregate results only; no query or analytics calculations."""
 from decimal import Decimal, InvalidOperation, localcontext
 import math
-import json
 from fractions import Fraction
 from copy import deepcopy
 

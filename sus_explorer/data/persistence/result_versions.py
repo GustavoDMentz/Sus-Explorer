@@ -137,35 +137,3 @@ def observe_result(*, plan, result, connection=None):
         if own:
             connection.close()
 
-
-def get_versions(query_key, *, connection=None):
-    """Read and authenticate historical snapshots. Call only in authorized context."""
-    if not HEX64.fullmatch(query_key):
-        raise ValueError("Invalid query key")
-    secret = _secret()
-    own = connection is None
-    if own:
-        connection = connect_history()
-    try:
-        rows = connection.execute(
-            """SELECT version, result_hash, result_ciphertext, result_mac,
-                      first_seen_at, last_seen_at, observations, source_fingerprint
-               FROM analytical_result_versions WHERE query_key = %s ORDER BY version""",
-            (query_key,)).fetchall()
-        output = []
-        for row in rows:
-            blob = bytes(row["result_ciphertext"])
-            raw = AESGCM(secret).decrypt(blob[:12], blob[12:], query_key.encode())
-            digest = hashlib.sha256(raw).hexdigest()
-            mac = hmac.new(secret, query_key.encode() + digest.encode() + raw, hashlib.sha256).hexdigest()
-            if digest != row["result_hash"] or not hmac.compare_digest(mac, row["result_mac"]):
-                raise ValueError("Historical result integrity verification failed")
-            output.append({"version": row["version"], "result": json.loads(raw),
-                           "first_seen_at": row["first_seen_at"],
-                           "last_seen_at": row["last_seen_at"],
-                           "observations": row["observations"],
-                           "source_fingerprint": row["source_fingerprint"]})
-        return output
-    finally:
-        if own:
-            connection.close()
