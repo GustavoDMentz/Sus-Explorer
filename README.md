@@ -31,7 +31,7 @@ As decisões de arquitetura, com a evidência e o que cada uma custou, estão em
 
 ## Instalação e execução
 
-Use Docker Engine e Compose v2. Copie `.env.example` para `.env` e defina seis senhas distintas: `POSTGRES_PASSWORD`, `POSTGRES_MIGRATOR_PASSWORD`, `POSTGRES_INGEST_PASSWORD`, `POSTGRES_HISTORY_PASSWORD`, `POSTGRES_INDEXER_PASSWORD` e `POSTGRES_READER_PASSWORD`. O `.env` não é versionado.
+Use Docker Engine e Compose v2. Copie `.env.example` para `.env` e defina seis senhas distintas: `POSTGRES_PASSWORD`, `POSTGRES_MIGRATOR_PASSWORD`, `POSTGRES_INGEST_PASSWORD`, `POSTGRES_HISTORY_PASSWORD`, `POSTGRES_INDEXER_PASSWORD` e `POSTGRES_READER_PASSWORD`, além de `SUS_CELL_KEY_SECRET` (32 ou mais caracteres aleatórios, por exemplo `openssl rand -hex 32`). O `.env` não é versionado.
 
 Os contêineres da aplicação rodam sem root, com o usuário `APP_UID:APP_GID` (padrão 1000:1000). Crie as pastas de dados antes do primeiro início, para que pertençam a esse usuário:
 
@@ -44,6 +44,8 @@ docker compose ps
 A GPU é opcional: `docker compose -f compose.yaml -f compose.gpu.yaml up -d`.
 
 ### Atualização de uma instalação existente
+
+Desta versão em diante: acrescente `SUS_CELL_KEY_SECRET` ao `.env` antes de importar. A chave de ruído de cada registro passa a derivar desse segredo, e reimportar um mês reproduz os mesmos números; partições publicadas antes continuam válidas, mas mudam até ±2 na primeira reimportação. Guarde o segredo junto dos backups: sem ele, uma reimportação gera números diferentes dos divulgados.
 
 1. Acrescente ao `.env` `POSTGRES_INDEXER_PASSWORD` e, se quiser mudar os padrões, as demais variáveis novas de `.env.example`. Reduza `DUCKDB_MEMORY_LIMIT=4GB` para `1GB`: o limite vale por consulta.
 2. Ajuste o dono de `data/parquet` e `data/staging` para `APP_UID:APP_GID` (arquivos criados antes pertencem ao root).
@@ -158,7 +160,7 @@ Testes com PostgreSQL descartável requerem `SUS_EXPLORER_TEST_DB=1` e nome de b
 
 ## Deploy
 
-O Compose expõe só o Streamlit, em `${SUS_BIND_ADDRESS:-127.0.0.1}:8501`; PostgreSQL e Ollama ficam em redes internas (`compose.dev.yaml` os publica em 127.0.0.1 para diagnóstico). O volume `postgres_data_v2` preserva os documentos entre reinícios, mas o projeto não agenda backup: execute `scripts/backup_postgres.sh <destino fora do volume>` (ou agende-o) e valide a restauração com `pg_restore --clean --if-exists` (o CI faz isso a cada execução). Um teste de `pg_dump` transmitido diretamente para `psql` em banco descartável restaurou os três documentos, seus metadados e os 15 chunks, sem criar arquivos locais. Para acesso remoto, configure proxy TLS, autenticação e backups dos volumes e de `data/parquet/`. `data/raw/`, `data/parquet/` e `data/staging/` não entram na imagem Docker nem no Git.
+O Compose expõe só o Streamlit, em `${SUS_BIND_ADDRESS:-127.0.0.1}:8501`; PostgreSQL e Ollama ficam em redes internas (`compose.dev.yaml` os publica em 127.0.0.1 para diagnóstico). Os Parquets não entram no backup do PostgreSQL: com os ZIPs oficiais de `data/raw/` e o mesmo `SUS_CELL_KEY_SECRET`, reimportar reproduz exatamente os números publicados; sem os ZIPs, guarde também `data/parquet/`. O volume `postgres_data_v2` preserva os documentos entre reinícios, mas o projeto não agenda backup: execute `scripts/backup_postgres.sh <destino fora do volume>` (ou agende-o) e valide a restauração com `pg_restore --clean --if-exists` (o CI faz isso a cada execução). Um teste de `pg_dump` transmitido diretamente para `psql` em banco descartável restaurou os três documentos, seus metadados e os 15 chunks, sem criar arquivos locais. Para acesso remoto, configure proxy TLS, autenticação e backups dos volumes e de `data/parquet/`. `data/raw/`, `data/parquet/` e `data/staging/` não entram na imagem Docker nem no Git.
 
 ## Solução de problemas
 

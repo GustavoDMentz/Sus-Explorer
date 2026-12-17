@@ -131,3 +131,39 @@ def test_official_zip_is_checked_against_size_etag_and_member(tmp_path, monkeypa
         sv.verify_official_zip(archive, entry | {"etag": '"' + "0" * 32 + '-2"'}, hash_file(csv))
     with pytest.raises(ValueError, match="não é o conteúdo"):
         sv.verify_official_zip(archive, plain, "0" * 64)
+
+
+def test_unchanged_signature_skips_rehashing_but_any_change_forces_it(published, monkeypatch):
+    # SW-17: the signature recorded when the digest was computed spares a full re-read
+    # after each restart; replacing or writing the file changes it and the hash is checked.
+    from sus_explorer.data import parquet_store
+    from sus_explorer.data.parquet_store import stat_signature
+
+    path, metadata = published
+    metadata = metadata | {"parquet_signature": list(stat_signature(path))}
+    reads = []
+    monkeypatch.setattr(parquet_store, "_digest", lambda *args: reads.append(args) or metadata["parquet_sha256"])
+    assert published_path(metadata) == path.resolve() and reads == []
+
+    monkeypatch.undo()
+    monkeypatch.setenv("PARQUET_DATA_DIR", str(path.parents[3]))
+    stat = path.stat()
+    with path.open("r+b") as stream:  # same size, same inode, mtime restored
+        stream.seek(10)
+        stream.write(b"X")
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert published_path(metadata) is None
+
+
+def test_reimporting_the_same_records_reproduces_the_perturbation_keys(monkeypatch):
+    # SW-20: keys were random per import, so the same CSV published different numbers.
+    from sus_explorer.data.parquet_store import cell_key
+
+    keys = [cell_key(f"doc-{i}") for i in range(200)]
+    assert keys == [cell_key(f"doc-{i}") for i in range(200)]
+    assert len(set(keys)) > 100  # spread over 0..255
+    monkeypatch.setenv("SUS_CELL_KEY_SECRET", "outro-segredo-" + "1" * 32)
+    assert [cell_key(f"doc-{i}") for i in range(200)] != keys  # unpredictable without the secret
+    monkeypatch.setenv("SUS_CELL_KEY_SECRET", "curto")
+    with pytest.raises(RuntimeError, match="SUS_CELL_KEY_SECRET"):
+        cell_key("doc-1")

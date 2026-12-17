@@ -5,8 +5,9 @@ import logging
 import os
 import shutil
 import uuid
+import hashlib
+import hmac
 import re
-import secrets
 from functools import lru_cache
 from pathlib import Path, PureWindowsPath
 
@@ -63,7 +64,13 @@ def published_path(metadata: dict) -> Path | None:
     expected_sha256 = metadata.get("parquet_sha256")
     if not (isinstance(expected_sha256, str) and _HEX64.fullmatch(expected_sha256)):
         return None
-    if _digest(str(candidate), *stat_signature(candidate)) != expected_sha256:
+    # The ingestion hashed the file and recorded its stat signature at that moment. While
+    # the signature is unchanged the file is the one hashed (any replacement or write
+    # changes ctime), so a restart need not re-read every partition (SW-17).
+    signature = stat_signature(candidate)
+    if metadata.get("parquet_signature") == list(signature):
+        return candidate
+    if _digest(str(candidate), *signature) != expected_sha256:
         logging.getLogger(__name__).error("parquet_integrity_mismatch partition=%s", label)
         return None
     return candidate
@@ -85,16 +92,34 @@ def schema() -> pa.Schema:
     # Strings preserve official codes (leading zeroes included); dates are kept
     # in ISO form and cast only by controlled DuckDB expressions.
     names = ["record_key", *sorted(allowed_columns())]
-    # cell_key: random 0..255 per record, drawn once at publication. Counts are perturbed
-    # by a function of the sum of the keys of the records counted (see disclosure).
+    # cell_key: 0..255 per record, a secret keyed hash of its identifier (see cell_key()).
+    # Counts are perturbed by a function of the sum of the keys counted (see disclosure).
     return pa.schema([(name, pa.string()) for name in names] + [("cell_key", pa.uint8())])
+
+
+MIN_CELL_KEY_SECRET = 32
+
+
+def cell_key(record_key: str) -> int:
+    """Perturbation key of one record: HMAC-SHA256(secret, identifier), first byte (SW-20).
+
+    A key drawn at random changed on every reimport, so the same CSV published new
+    numbers (and comparing both versions leaked information about small counts). With
+    the secret, reimporting reproduces every published value; without the secret,
+    the keys cannot be predicted. Keep SUS_CELL_KEY_SECRET with the backups.
+    """
+    secret = os.environ.get("SUS_CELL_KEY_SECRET", "")
+    if len(secret) < MIN_CELL_KEY_SECRET:
+        raise RuntimeError(f"Defina SUS_CELL_KEY_SECRET no .env com pelo menos {MIN_CELL_KEY_SECRET} "
+                           "caracteres aleatórios; guarde-o junto dos backups")
+    return hmac.new(secret.encode(), record_key.encode(), hashlib.sha256).digest()[0]
 
 
 def normalized(row: dict, uf: str) -> dict:
     key, payload, _projection = project(row, uf, csv_source=True)
     values = {name: None for name in SCHEMA.names}
     values["record_key"] = key
-    values["cell_key"] = secrets.randbelow(256)
+    values["cell_key"] = cell_key(key)
     for name, value in payload.items():
         values[name] = None if value is None else str(value)
     return values
@@ -144,12 +169,15 @@ class PartitionWriter:
         self.final.parent.mkdir(parents=True, exist_ok=True)
         os.replace(temporary, self.final)
         size = self.final.stat().st_size
+        signature = list(stat_signature(self.final))
         digest = hash_file(self.final)
+        if list(stat_signature(self.final)) != signature:
+            raise RuntimeError("Arquivo Parquet alterado durante a publicação")
         shutil.rmtree(self.work, ignore_errors=True)
         return {"source_rows": self.source_rows, "parquet_rows": int(rows),
                 "duplicates_removed": self.source_rows - int(rows),
                 "parquet_path": str(self.final), "parquet_bytes": size,
-                "parquet_sha256": digest}
+                "parquet_sha256": digest, "parquet_signature": signature}
 
     def abort(self) -> None:
         try:
