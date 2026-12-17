@@ -126,8 +126,9 @@ def _source_provenance(used: list[dict]) -> dict:
                                      'parquet_sha256': item.get('parquet_sha256'),
                                      'source_origin': item.get('source_origin') or 'operator_declared'}
                                     for item in sorted(used, key=lambda i: (i['year'], i['month'], i['uf']))]}
-    if len(sources) == 1 and next(iter(sources)):
-        result['source_sha256'] = next(iter(sources))
+    only = next(iter(sources)) if len(sources) == 1 else None
+    if only:
+        result['source_sha256'] = only
     return result
 
 

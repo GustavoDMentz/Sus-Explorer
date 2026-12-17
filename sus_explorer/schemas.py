@@ -223,16 +223,17 @@ class QueryPlan(BaseModel):
         A partial interval, or one that disagrees with year/month, has no single
         meaning; executing it would silently count a different period.
         """
-        names = ("start_year", "start_month", "end_year", "end_month")
-        given = [getattr(self, name) is not None for name in names]
-        if not any(given):
+        start_year, start_month = self.start_year, self.start_month
+        end_year, end_month = self.end_year, self.end_month
+        bounds = (start_year, start_month, end_year, end_month)
+        if all(value is None for value in bounds):
             return
-        if not all(given):
+        if start_year is None or start_month is None or end_year is None or end_month is None:
             raise ValueError("Monthly interval requires start_year, start_month, end_year and end_month")
-        monthly_interval_months(self.start_year, self.start_month, self.end_year, self.end_month)
+        monthly_interval_months(start_year, start_month, end_year, end_month)
         if self.month is not None:
             raise ValueError("Choose month or a monthly interval, not both")
-        if self.year is not None and not self.start_year <= self.year <= self.end_year:
+        if self.year is not None and not start_year <= self.year <= end_year:
             raise ValueError("year lies outside the monthly interval")
 
     def has_interval(self) -> bool:

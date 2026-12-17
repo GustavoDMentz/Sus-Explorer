@@ -57,6 +57,8 @@ A GPU é opcional: `docker compose -f compose.yaml -f compose.gpu.yaml up -d`.
 
 O que muda em cada versão, e o que fazer, está em [CHANGELOG.md](CHANGELOG.md).
 
+As migrações só andam para frente. Antes de atualizar, faça um backup (`scripts/backup_postgres.sh <destino>`); para voltar, restaure-o e use a versão anterior do código.
+
 Desta versão em diante: acrescente `SUS_CELL_KEY_SECRET` ao `.env` antes de importar. A chave de ruído de cada registro passa a derivar desse segredo, e reimportar um mês reproduz os mesmos números; partições publicadas antes continuam válidas, mas mudam até ±2 na primeira reimportação. Guarde o segredo junto dos backups: sem ele, uma reimportação gera números diferentes dos divulgados.
 
 1. Acrescente ao `.env` `POSTGRES_INDEXER_PASSWORD` e, se quiser mudar os padrões, as demais variáveis novas de `.env.example`. Reduza `DUCKDB_MEMORY_LIMIT=4GB` para `1GB`: o limite vale por consulta.
@@ -170,7 +172,7 @@ docker compose --env-file .env config --quiet
 
 No Windows sem WSL, use `.\.venv\Scripts\python.exe -m pytest tests -q`.
 
-Testes com PostgreSQL descartável requerem `SUS_EXPLORER_TEST_DB=1` e nome de banco terminado em `_test`; E2E com Ollama também é opcional. O CI roda três jobs (testes com PostgreSQL 17, auditoria de dependências e código, e contêineres com isolamento, Trivy e backup). `scripts/github_protection.sh --verify` confere se a `master` exige esses checks, inclusive de administradores. Aprovação de outra pessoa não é exigida: quem tem escrita pode publicar por PR ou, depois de os checks ficarem verdes numa branch, com `git push origin <branch>:master`. Os testes isolados exercitam ingestão sintética, Parquet, consultas, RAG e interface, mas não comprovam a importação completa do CSV real nem substituem uma verificação com os serviços em execução.
+Testes com PostgreSQL descartável requerem `SUS_EXPLORER_TEST_DB=1` e nome de banco terminado em `_test`; E2E com Ollama também é opcional. O CI roda três jobs (testes com PostgreSQL 17, auditoria de dependências e código, e contêineres com isolamento, Trivy e backup). Nenhum teste pode ser pulado; a cobertura de ramos precisa ficar em 80% no pacote e 90% nos módulos de cálculo, privacidade e aquisição; esses módulos passam também pelo `mypy`. O CI roda em Linux; no Windows, use o WSL. `scripts/github_protection.sh --verify` confere se a `master` exige esses checks, inclusive de administradores. Aprovação de outra pessoa não é exigida: quem tem escrita pode publicar por PR ou, depois de os checks ficarem verdes numa branch, com `git push origin <branch>:master`. Os testes isolados exercitam ingestão sintética, Parquet, consultas, RAG e interface, mas não comprovam a importação completa do CSV real nem substituem uma verificação com os serviços em execução.
 
 ## Deploy
 

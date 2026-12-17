@@ -43,7 +43,8 @@ def build_plan(*, operation: str, start: tuple[int, int], end: tuple[int, int],
         fields.update(start_year=start[0], start_month=start[1], end_year=end[0], end_month=end[1])
     plan = QueryPlan(**fields)
 
-    parts = [OPERATIONS[operation] + (f" por {GROUPS[group_by]}" if operation == "group" else ""),
+    grouping = f" por {GROUPS[group_by]}" if operation == "group" and group_by is not None else ""
+    parts = [OPERATIONS[operation] + grouping,
              location(plan), period(plan)]
     if plan.vaccine_text:
         parts.append(f"vacina: {plan.vaccine_text}")

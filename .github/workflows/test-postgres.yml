@@ -53,8 +53,14 @@ jobs:
 
       - name: Run unit and PostgreSQL integration tests (no test may be skipped)
         run: |
-          python -m pytest tests -q -rs | tee pytest.log
+          python -m pytest tests -q -rs --cov=sus_explorer --cov-branch --cov-report= | tee pytest.log
           ! grep -q "^SKIPPED" pytest.log
+
+      # Branch coverage floors: the whole package, and higher where numbers and privacy are computed.
+      - name: Coverage floors
+        run: |
+          python -m coverage report --fail-under=80
+          python -m coverage report --fail-under=90 --include="sus_explorer/duckdb_executor.py,sus_explorer/disclosure.py,sus_explorer/schemas.py,sus_explorer/planner_coverage.py,sus_explorer/data/acquire.py,sus_explorer/lexicon.py"
 
   security:
     name: Segurança de dependências e código
@@ -77,6 +83,13 @@ jobs:
 
       - name: Static analysis (high severity fails)
         run: bandit -q -r sus_explorer app.py scripts -lll
+
+      - name: Type check of the modules that compute and protect results
+        run: >
+          mypy --ignore-missing-imports --follow-imports=silent
+          sus_explorer/schemas.py sus_explorer/disclosure.py sus_explorer/lexicon.py
+          sus_explorer/structured_query.py sus_explorer/data/acquire.py
+          sus_explorer/duckdb_executor.py sus_explorer/planner_coverage.py
 
   containers:
     name: Contêineres, isolamento e backup
