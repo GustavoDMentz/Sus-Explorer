@@ -6,12 +6,13 @@ import os
 import re
 import time
 import traceback
+from typing import TypedDict
 from uuid import uuid4
 
 from .llm import OllamaAnalyst
 from .lexicon import MONTH_PATTERN, fold
 from .rag import (KnowledgeStore, INSUFFICIENT_CONTEXT, answer_with_context,
-                  select_context_hits, needs_document_context)
+                  select_context_hits)
 from .document_catalog import documentary_domain, classify_intent
 from .data_provider import DataProviderRouter
 from .query_history import record_query, safe_provenance, event, observe_result
@@ -84,6 +85,101 @@ def _presentable_sources(hits: list[dict], diagnostics: dict) -> list[dict]:
     return sources
 
 
+class AskResponse(TypedDict, total=False):
+    """What ``SUSExplorer.ask`` returns to the interface: one declared contract (SW-08)."""
+    needs_clarification: bool
+    clarification_question: str | None
+    missing: list[str]
+    missing_internal: list[str]
+    plan: dict
+    planner_source: str | None
+    result: dict | None
+    answer: str | None
+    sources: list[dict]
+    failure: dict
+    rag_diagnostics: dict
+    query_id: str
+    history_status: str
+    version_history: dict
+    intent: str | None
+    profiling: dict
+
+
+def _response(**fields) -> AskResponse:
+    """Fields every response carries (nothing to clarify, nothing calculated), then the specifics."""
+    payload: AskResponse = {"needs_clarification": False, "clarification_question": None, "missing": [],
+                            "missing_internal": [], "plan": {}, "result": None, "answer": None}
+    payload.update(fields)
+    return payload
+
+
+class _Trace:
+    """Timings of one request and the single place where a response is closed and logged."""
+
+    def __init__(self) -> None:
+        self.started = time.perf_counter()
+        self.profiling: dict[str, int | str | bool] = {"trace_id": str(uuid4())}
+        self.intent: str | None = None
+
+    @property
+    def trace_id(self) -> str:
+        return str(self.profiling["trace_id"])
+
+    def elapsed(self, name: str, started: float) -> None:
+        self.profiling[name] = int((time.perf_counter() - started) * 1000)
+
+    def total_ms(self) -> int:
+        return int((time.perf_counter() - self.started) * 1000)
+
+    def stage_failed(self, stage: str, exc: Exception) -> None:
+        event("query_stage_failed", level="ERROR", trace_id=self.trace_id, stage=stage,
+              error_type=type(exc).__name__, error_detail=str(exc), traceback=traceback.format_exc())
+
+    def finish(self, payload: AskResponse) -> AskResponse:
+        self.profiling["total_ms"] = self.total_ms()
+        payload["profiling"] = self.profiling
+        payload.setdefault("intent", self.intent)
+        rag = payload.get("rag_diagnostics") or {}
+        event("query_completed", trace_id=self.trace_id, intent=self.intent,
+              classification_ms=self.profiling.get("classification_ms"),
+              embedding_ms=rag.get("embedding_ms"),
+              database_connect_ms=rag.get("database_connect_ms"),
+              vector_query_ms=rag.get("vector_query_ms"),
+              retrieval_ms=self.profiling.get("retrieval_ms"),
+              context_ms=self.profiling.get("context_ms"),
+              context_chars=rag.get("context_chars"),
+              inference_ms=rag.get("inference_ms"),
+              ollama=rag.get("ollama"), total_ms=self.profiling["total_ms"],
+              fallback_reason=rag.get("fallback_reason"),
+              error_type=rag.get("error_type"),
+              failure_code=(payload.get("failure") or {}).get("code"))
+        return payload
+
+
+def _clean_question(question) -> str:
+    """Validate before any regex, model or database access."""
+    if not isinstance(question, str):
+        raise ValueError("Question must be a non-empty string")
+    # NFKC folds look-alike characters; control and zero-width characters are
+    # dropped so they cannot hide instructions from the user or the logs.
+    question = "".join(c for c in unicodedata.normalize("NFKC", question)
+                       if c in "\n\t" or unicodedata.category(c) not in ("Cc", "Cf"))
+    if not question.strip():
+        raise ValueError("Question must be a non-empty string")
+    if len(question.encode("utf-8")) > 4096:
+        raise ValueError("Question exceeds the 4096-byte limit")
+    return question
+
+
+def _checked_structured_plan(plan: QueryPlan | None) -> QueryPlan | None:
+    if plan is None:
+        return None
+    plan = QueryPlan.model_validate(plan.model_dump())
+    if plan.operation not in STRUCTURED_OPERATIONS:
+        raise ValueError("Operação não disponível na consulta por filtros")
+    return plan
+
+
 class SUSExplorer:
     def __init__(self, *, ollama_model=None):
         self.llm = OllamaAnalyst(model=ollama_model)
@@ -121,165 +217,117 @@ class SUSExplorer:
             return {"status": "unavailable"}
 
     def ask(self, question: str, *, context: dict | None = None,
-            structured_plan: QueryPlan | None = None) -> dict:
+            structured_plan: QueryPlan | None = None) -> AskResponse:
         """Answer a question; with ``structured_plan`` (the filter form) no model is used.
 
         A structured plan skips classification and planning only: execution,
         disclosure control, history and the answer follow the same path.
         """
-        request_started = time.perf_counter()
-        profiling: dict[str, int | str | bool] = {"trace_id": str(uuid4())}
-        intent = None
-
-        def elapsed(name: str, started: float) -> None:
-            profiling[name] = int((time.perf_counter() - started) * 1000)
-
-        def finish(payload: dict) -> dict:
-            profiling["total_ms"] = int((time.perf_counter() - request_started) * 1000)
-            payload["profiling"] = profiling
-            payload.setdefault("intent", intent)
-            rag = payload.get("rag_diagnostics") or {}
-            event("query_completed", trace_id=profiling["trace_id"], intent=intent,
-                  classification_ms=profiling.get("classification_ms"),
-                  embedding_ms=rag.get("embedding_ms"),
-                  database_connect_ms=rag.get("database_connect_ms"),
-                  vector_query_ms=rag.get("vector_query_ms"),
-                  retrieval_ms=profiling.get("retrieval_ms"),
-                  context_ms=profiling.get("context_ms"),
-                  context_chars=rag.get("context_chars"),
-                  inference_ms=rag.get("inference_ms"),
-                  ollama=rag.get("ollama"), total_ms=profiling["total_ms"],
-                  fallback_reason=rag.get("fallback_reason"),
-                  error_type=rag.get("error_type"),
-                  failure_code=(payload.get("failure") or {}).get("code"))
-            return payload
-        # Validate before REGEX, Ollama or PostgreSQL access.
-        if not isinstance(question, str):
-            raise ValueError("Question must be a non-empty string")
-        # NFKC folds look-alike characters; control and zero-width characters are
-        # dropped so they cannot hide instructions from the user or the logs.
-        question = "".join(
-            c for c in unicodedata.normalize("NFKC", question)
-            if c in "\n\t" or unicodedata.category(c) not in ("Cc", "Cf")
-        )
-        if not question.strip():
-            raise ValueError("Question must be a non-empty string")
-        if len(question.encode("utf-8")) > 4096:
-            raise ValueError("Question exceeds the 4096-byte limit")
-        if structured_plan is not None:
-            structured_plan = QueryPlan.model_validate(structured_plan.model_dump())
-            if structured_plan.operation not in STRUCTURED_OPERATIONS:
-                raise ValueError("Operação não disponível na consulta por filtros")
+        trace = _Trace()
+        question = _clean_question(question)
+        structured_plan = _checked_structured_plan(structured_plan)
         followup_plan = None if structured_plan is not None else refine_plan(question, context)
+        stopped = self._route(question, context, structured_plan, followup_plan, trace)
+        if stopped is not None:
+            return stopped
+        if trace.intent == "document":
+            return self._answer_document(question, trace)
+        if structured_plan is None and _DAILY_INTENT.search(question):
+            return trace.finish(_response(needs_clarification=True,
+                                          clarification_question=DAILY_QUERY_UNSUPPORTED))
+        planned = self._plan(question, context, structured_plan, followup_plan, trace)
+        if isinstance(planned, dict):
+            return planned
+        plan, planner_source = planned
+        return self._answer_analytic(question, context, plan, planner_source, followup_plan, trace)
+
+    def _route(self, question, context, structured_plan, followup_plan, trace) -> AskResponse | None:
+        """Classify the intent; a finished response when classification fails or the scope is unsupported."""
         classification_started = time.perf_counter()
         try:
             if structured_plan is not None:
-                intent, intent_source = "analytic", "structured_form"
+                trace.intent, intent_source = "analytic", "structured_form"
             else:
-                intent, intent_source = ((context["intent"], "conversation_refinement") if followup_plan
-                                         else classify_intent(question, getattr(self.llm, "client", None)))
-            elapsed("classification_ms", classification_started)
-            event("question_routed", trace_id=profiling["trace_id"], intent=intent,
-                  strategy=intent_source)
+                trace.intent, intent_source = (
+                    (context["intent"], "conversation_refinement") if followup_plan
+                    else classify_intent(question, getattr(self.llm, "client", None)))
+            trace.elapsed("classification_ms", classification_started)
+            event("question_routed", trace_id=trace.trace_id, intent=trace.intent, strategy=intent_source)
         except Exception as exc:
-            elapsed("classification_ms", classification_started)
-            event("query_stage_failed", level="ERROR", trace_id=profiling["trace_id"],
-                  stage="classification", error_type=type(exc).__name__,
-                  error_detail=str(exc), traceback=traceback.format_exc())
+            trace.elapsed("classification_ms", classification_started)
+            trace.stage_failed("classification", exc)
             failure = classify_query_error(exc, stage="classification")
-            return finish({"needs_clarification": False, "clarification_question": None,
-                           "missing": [], "missing_internal": [], "plan": {}, "result": None,
-                           "answer": None, "sources": [], "failure": failure.model_dump()})
+            return trace.finish(_response(sources=[], failure=failure.model_dump()))
         unsupported = None if structured_plan is not None else unsupported_scope(question)
-        if unsupported and intent != "document":
-            return finish({
-                "needs_clarification": True,
-                "clarification_question": scope_message(unsupported),
-                "missing": [],
-                "missing_internal": [],
-                "plan": {},
-                "planner_source": "scope_guard",
-                "result": None,
-                "answer": None,
-            })
-        if intent == "document":
-            stage = "retrieval"
+        if unsupported and trace.intent != "document":
+            return trace.finish(_response(needs_clarification=True,
+                                          clarification_question=scope_message(unsupported),
+                                          planner_source="scope_guard"))
+        return None
+
+    def _answer_document(self, question: str, trace: _Trace) -> AskResponse:
+        """Documentary question: literal citations chosen from the retrieved passages."""
+        stage = "retrieval"
+        try:
+            diagnostics = {"intent": "document", "routing": "document_router", "trace_id": trace.trace_id}
+            domain = documentary_domain(question)
+            retrieval_started = time.perf_counter()
+            hits = self._search(self.knowledge, question, domain, diagnostics)
+            diagnostics["documentary_domain"] = domain
+            trace.elapsed("retrieval_ms", retrieval_started)
+            stage = "context"
+            context_started = time.perf_counter()
+            context_hits = select_context_hits(hits, diagnostics)
+            trace.elapsed("context_ms", context_started)
+            diagnostics["context_chunk_count"] = len(context_hits)
+            event("rag_retrieved", trace_id=trace.trace_id, intent="document",
+                  retrieved_chunks=len(hits), included_chunks=len(context_hits),
+                  index_available=diagnostics.get("index_available"))
+            generation_started = time.perf_counter()
+            stage = "inference"
+            answer = answer_with_context(self.llm.client, question, context_hits, diagnostics)
+            trace.elapsed("generation_ms", generation_started)
+            diagnostics["total_ms"] = trace.total_ms()
+        except Exception as exc:
+            trace.stage_failed(stage, exc)
+            failure = classify_query_error(exc, stage=stage)
+            return trace.finish(_response(plan={"operation": "document"}, planner_source="document_router",
+                                          failure=failure.model_dump(), sources=[], history_status="disabled",
+                                          version_history={"status": "disabled"}))
+        return trace.finish(_response(plan={"operation": "document"}, planner_source="document_router",
+                                      answer=answer, rag_diagnostics=diagnostics,
+                                      sources=_presentable_sources(context_hits, diagnostics),
+                                      history_status="disabled", version_history={"status": "disabled"}))
+
+    @staticmethod
+    def _search(knowledge, question: str, domain: str, diagnostics: dict) -> list[dict]:
+        """Retrieve passages, recording the retrieval diagnostics."""
+        search = getattr(knowledge, "search_with_diagnostics", None)
+        if search:
             try:
-                diagnostics = {"intent": "document", "routing": "document_router",
-                               "trace_id": profiling["trace_id"]}
-                domain = documentary_domain(question)
-                search = getattr(self.knowledge, "search_with_diagnostics", None)
-                retrieval_started = time.perf_counter()
-                if search:
-                    try:
-                        hits, retrieval_diagnostics = search(question, metadata={"domain": domain})
-                    except TypeError:  # compatibility with constrained test/adaptor stores
-                        hits, retrieval_diagnostics = search(question)
-                    diagnostics.update(retrieval_diagnostics, documentary_domain=domain)
-                else:
-                    try:
-                        hits = self.knowledge.search(question, metadata={"domain": domain})
-                    except TypeError:
-                        hits = self.knowledge.search(question)
-                    diagnostics.update(candidate_count=len(hits), accepted_count=len(hits), documentary_domain=domain)
-                elapsed("retrieval_ms", retrieval_started)
-                stage = "context"
-                context_started = time.perf_counter()
-                context_hits = select_context_hits(hits, diagnostics)
-                elapsed("context_ms", context_started)
-                diagnostics["context_chunk_count"] = len(context_hits)
-                event("rag_retrieved", trace_id=profiling["trace_id"], intent="document",
-                      retrieved_chunks=len(hits), included_chunks=len(context_hits),
-                      index_available=diagnostics.get("index_available"))
-                generation_started = time.perf_counter()
-                stage = "inference"
-                answer = answer_with_context(self.llm.client, question, context_hits, diagnostics)
-                elapsed("generation_ms", generation_started)
-                diagnostics["total_ms"] = int((time.perf_counter() - request_started) * 1000)
-            except Exception as exc:
-                event("query_stage_failed", level="ERROR", trace_id=profiling["trace_id"],
-                      stage=stage, error_type=type(exc).__name__,
-                      error_detail=str(exc), traceback=traceback.format_exc())
-                failure = classify_query_error(exc, stage=stage)
-                return finish({"needs_clarification": False, "clarification_question": None,
-                    "missing": [], "missing_internal": [], "plan": {"operation": "document"},
-                    "planner_source": "document_router", "result": None, "answer": None,
-                    "failure": failure.model_dump(), "sources": [], "history_status": "disabled",
-                    "version_history": {"status": "disabled"}})
-            return finish({
-                "needs_clarification": False,
-                "clarification_question": None,
-                "missing": [],
-                "missing_internal": [],
-                "plan": {"operation": "document"},
-                "planner_source": "document_router",
-                "result": None,
-                "answer": answer,
-                "rag_diagnostics": diagnostics,
-                "sources": _presentable_sources(context_hits, diagnostics),
-                "history_status": "disabled",
-                "version_history": {"status": "disabled"},
-            })
-        if structured_plan is None and _DAILY_INTENT.search(question):
-            return finish({
-                "needs_clarification": True,
-                "clarification_question": DAILY_QUERY_UNSUPPORTED,
-                "missing": [],
-                "missing_internal": [],
-                "plan": {},
-                "result": None,
-                "answer": None,
-            })
+                hits, retrieval_diagnostics = search(question, metadata={"domain": domain})
+            except TypeError:  # compatibility with constrained test/adaptor stores
+                hits, retrieval_diagnostics = search(question)
+            diagnostics.update(retrieval_diagnostics)
+            return hits
+        try:
+            hits = knowledge.search(question, metadata={"domain": domain})
+        except TypeError:
+            hits = knowledge.search(question)
+        diagnostics.update(candidate_count=len(hits), accepted_count=len(hits))
+        return hits
+
+    def _plan(self, question, context, structured_plan, followup_plan,
+              trace) -> tuple[QueryPlan, str | None] | AskResponse:
+        """An executable plan and its source, or a finished response (failure or clarification)."""
         planning_started = time.perf_counter()
         try:
             plan = structured_plan or followup_plan or self.llm.plan(question)
         except Exception as exc:
-            elapsed("planning_ms", planning_started)
+            trace.elapsed("planning_ms", planning_started)
             failure = classify_query_error(exc, stage="planning")
-            return finish({"needs_clarification": False, "clarification_question": None,
-                           "missing": [], "missing_internal": [], "plan": {}, "result": None,
-                           "answer": None, "sources": [], "failure": failure.model_dump()})
-        elapsed("planning_ms", planning_started)
+            return trace.finish(_response(sources=[], failure=failure.model_dump()))
+        trace.elapsed("planning_ms", planning_started)
         planner_source = ("structured_form" if structured_plan is not None
                           else "conversation_refinement" if followup_plan
                           else getattr(self.llm, "last_planner_source", None))
@@ -293,85 +341,47 @@ class SUSExplorer:
             plan = self._optional_geography(plan)
         except Exception as exc:
             failure = classify_query_error(exc, stage="availability")
-            return finish({"needs_clarification": False, "clarification_question": None,
-                           "missing": [], "missing_internal": [], "plan": plan.model_dump(),
-                           "planner_source": planner_source, "result": None, "answer": None,
-                           "sources": [], "failure": failure.model_dump()})
+            return trace.finish(_response(plan=plan.model_dump(), planner_source=planner_source,
+                                          sources=[], failure=failure.model_dump()))
         if assumed_period:
-            profiling["assumed_period"] = f"{assumed_period[0]}-{assumed_period[1]:02d}"
-
+            trace.profiling["assumed_period"] = f"{assumed_period[0]}-{assumed_period[1]:02d}"
         if plan.status == "needs_clarification":
-            return finish({
-                "needs_clarification": True,
-                "clarification_question": (
-                    plan.clarification_question
-                    or "Preciso de mais informações para fazer a consulta."
-                ),
-                "missing": humanize_fields(plan.missing),
-                "missing_internal": plan.missing,
-                "plan": plan.model_dump(),
-                "planner_source": planner_source,
-                "result": None,
-                "answer": None,
-            })
-
+            return trace.finish(_response(
+                needs_clarification=True,
+                clarification_question=(plan.clarification_question
+                                        or "Preciso de mais informações para fazer a consulta."),
+                missing=humanize_fields(plan.missing), missing_internal=plan.missing,
+                plan=plan.model_dump(), planner_source=planner_source))
         missing = self._missing_fields(plan)
-
         if missing:
             readable = humanize_fields(missing)
+            question_text = ("De qual ano?" if missing == ["year"]
+                             else "De qual estado (UF)?" if missing == ["uf"]
+                             else "Preciso que você informe: " + ", ".join(readable) + ".")
+            return trace.finish(_response(needs_clarification=True, clarification_question=question_text,
+                                          missing=readable, missing_internal=missing,
+                                          plan=plan.model_dump(), planner_source=planner_source))
+        return plan, planner_source
 
-            if missing == ["year"]:
-                question_text = "De qual ano?"
-            elif missing == ["uf"]:
-                question_text = "De qual estado (UF)?"
-            else:
-                question_text = (
-                    "Preciso que você informe: "
-                    + ", ".join(readable)
-                    + "."
-                )
-
-            return finish({
-                "needs_clarification": True,
-                "clarification_question": question_text,
-                "missing": readable,
-                "missing_internal": missing,
-                "plan": plan.model_dump(),
-                "planner_source": planner_source,
-                "result": None,
-                "answer": None,
-            })
-
+    def _answer_analytic(self, question, context, plan, planner_source, followup_plan,
+                         trace) -> AskResponse:
+        """Execute the plan; figures are rendered by code, documents only cited (hybrid intent)."""
         query_id = uuid4()
         started = time.perf_counter()
         result = None
         try:
             sql_started = time.perf_counter()
             result = (self.executor if hasattr(self, "executor") else self.pni).execute(plan)
-            elapsed("sql_ms", sql_started)
+            trace.elapsed("sql_ms", sql_started)
             version_history = self._observe_result(plan, result)
             rag_started = time.perf_counter()
             knowledge = getattr(self, "knowledge", None)
-            document_context_requested = intent == "hybrid"
+            document_context_requested = trace.intent == "hybrid"
             diagnostics = {"intent": "hybrid" if document_context_requested else "analytic",
                            "routing": "analytical_planner", "planner_source": planner_source}
             document_question = (context.get("question") or question) if followup_plan and context else question
-            if knowledge is not None and document_context_requested:
-                search = getattr(knowledge, "search_with_diagnostics", None)
-                if search:
-                    try:
-                        hits, retrieval_diagnostics = search(document_question, metadata={"domain": documentary_domain(document_question)})
-                    except TypeError:
-                        hits, retrieval_diagnostics = search(document_question)
-                    diagnostics.update(retrieval_diagnostics)
-                else:
-                    try:
-                        hits = knowledge.search(document_question, metadata={"domain": documentary_domain(document_question)})
-                    except TypeError:
-                        hits = knowledge.search(document_question)
-                    diagnostics.update(candidate_count=len(hits), accepted_count=len(hits))
-            else:
-                hits = []
+            hits = (self._search(knowledge, document_question, documentary_domain(document_question), diagnostics)
+                    if knowledge is not None and document_context_requested else [])
             retrieval_ms = int((time.perf_counter() - rag_started) * 1000)
             context_hits = select_context_hits(hits, diagnostics if document_context_requested else None)
             if document_context_requested:
@@ -379,56 +389,41 @@ class SUSExplorer:
             # Calculated figures are always rendered by code; the model never writes them.
             generation_started = time.perf_counter()
             answer = deterministic_answer(plan, result)
-            profiling["generation_mode"] = "deterministic"
+            trace.profiling["generation_mode"] = "deterministic"
             if document_context_requested:
-                try:
-                    documentary = answer_with_context(self.llm.client, document_question, context_hits,
-                                                      diagnostics)
-                except Exception as exc:
-                    documentary = INSUFFICIENT_CONTEXT
-                    diagnostics["generation_fallback"] = classify_query_error(exc, stage="generation").code
-                if documentary != INSUFFICIENT_CONTEXT:
-                    answer += "\n\n" + documentary
-            elapsed("generation_ms", generation_started)
+                answer += self._documentary_addendum(document_question, context_hits, diagnostics)
+            trace.elapsed("generation_ms", generation_started)
             event("rag_answer_completed", retrieval_ms=retrieval_ms,
                   generation_ms=int((time.perf_counter() - rag_started) * 1000) - retrieval_ms,
                   retrieved_chunks=len(hits), included_chunks=len(context_hits))
             if document_context_requested:
-                diagnostics["total_ms"] = int((time.perf_counter() - request_started) * 1000)
+                diagnostics["total_ms"] = trace.total_ms()
         except Exception as exc:
-            if "sql_ms" not in profiling:
-                elapsed("sql_ms", started)
-            self._record_history(query_id, plan, result, "FAILED",
-                                 int((time.perf_counter() - started) * 1000))
+            if "sql_ms" not in trace.profiling:
+                trace.elapsed("sql_ms", started)
+            self._record_history(query_id, plan, result, "FAILED", int((time.perf_counter() - started) * 1000))
             failure = classify_query_error(exc, stage="sql" if result is None else "processing")
-            event("query_failed", level="WARNING", trace_id=profiling["trace_id"],
+            event("query_failed", level="WARNING", trace_id=trace.trace_id,
                   stage=failure.stage, code=failure.code, error_type=type(exc).__name__)
-            return finish({"needs_clarification": False, "clarification_question": None,
-                           "missing": [], "missing_internal": [], "plan": plan.model_dump(),
-                           "planner_source": planner_source, "result": None, "answer": None,
-                           "sources": [], "query_id": str(query_id),
-                           "failure": failure.model_dump(), "history_status": "disabled",
-                           "version_history": {"status": "disabled"}})
-        history_status = self._record_history(
-            query_id, plan, result, "SUCCESS",
-            int((time.perf_counter() - started) * 1000),
-        )
-
-        return finish({
-            "needs_clarification": False,
-            "clarification_question": None,
-            "missing": [],
-            "missing_internal": [],
-            "plan": plan.model_dump(),
-            "planner_source": planner_source,
-            "result": result.model_dump(),
-            "answer": answer,
+            return trace.finish(_response(plan=plan.model_dump(), planner_source=planner_source, sources=[],
+                                          query_id=str(query_id), failure=failure.model_dump(),
+                                          history_status="disabled", version_history={"status": "disabled"}))
+        history_status = self._record_history(query_id, plan, result, "SUCCESS",
+                                              int((time.perf_counter() - started) * 1000))
+        return trace.finish(_response(
+            plan=plan.model_dump(), planner_source=planner_source, result=result.model_dump(), answer=answer,
             **({"rag_diagnostics": diagnostics} if document_context_requested else {}),
-            "sources": _presentable_sources(context_hits, diagnostics) if document_context_requested else [],
-            "query_id": str(query_id),
-            "history_status": history_status,
-            "version_history": version_history,
-        })
+            sources=_presentable_sources(context_hits, diagnostics) if document_context_requested else [],
+            query_id=str(query_id), history_status=history_status, version_history=version_history))
+
+    def _documentary_addendum(self, question: str, context_hits: list[dict], diagnostics: dict) -> str:
+        """Literal citations appended to a calculated answer; empty when nothing qualifies."""
+        try:
+            documentary = answer_with_context(self.llm.client, question, context_hits, diagnostics)
+        except Exception as exc:
+            documentary = INSUFFICIENT_CONTEXT
+            diagnostics["generation_fallback"] = classify_query_error(exc, stage="generation").code
+        return "" if documentary == INSUFFICIENT_CONTEXT else "\n\n" + documentary
 
     @staticmethod
     def _context_year(question: str, plan: QueryPlan, context: dict | None) -> QueryPlan:
