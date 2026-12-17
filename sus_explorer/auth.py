@@ -27,8 +27,20 @@ ROLES = ("admin", "viewer")
 _USER = re.compile(r"^[a-z0-9_.-]{1,64}$")
 MAX_FAILURES = 5
 LOCK_SECONDS = 15 * 60
-IDLE_SECONDS = int(os.getenv("SUS_SESSION_IDLE_MINUTES", "30")) * 60
-ABSOLUTE_SECONDS = int(os.getenv("SUS_SESSION_MAX_HOURS", "8")) * 3600
+def _bounded_setting(name: str, default: int, minimum: int, maximum: int) -> int:
+    """An integer setting within bounds; an invalid value stops the start, never weakens sessions."""
+    raw = os.getenv(name, "")
+    try:
+        value = int(raw) if raw.strip() else default
+    except ValueError:
+        raise ValueError(f"{name} deve ser um número inteiro") from None
+    if not minimum <= value <= maximum:
+        raise ValueError(f"{name} deve ficar entre {minimum} e {maximum}")
+    return value
+
+
+IDLE_SECONDS = _bounded_setting("SUS_SESSION_IDLE_MINUTES", 30, 1, 1440) * 60
+ABSOLUTE_SECONDS = _bounded_setting("SUS_SESSION_MAX_HOURS", 8, 1, 72) * 3600
 
 
 class AccessError(RuntimeError):
