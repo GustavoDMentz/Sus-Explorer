@@ -18,7 +18,6 @@ else
   while IFS= read -r line; do
     case "$line" in
       POSTGRES_PASSWORD=|POSTGRES_*_PASSWORD=) echo "${line}$(random 16)" ;;
-      SUS_CELL_KEY_SECRET=) echo "${line}$(random 32)" ;;
       *) echo "$line" ;;
     esac
   done < .env.example > .env

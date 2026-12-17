@@ -1,6 +1,7 @@
 """SUS-04/05: integrity is fail-closed and provenance says what was really checked."""
 import hashlib
 import os
+import stat
 import zipfile
 
 import pytest
@@ -155,18 +156,58 @@ def test_unchanged_signature_skips_rehashing_but_any_change_forces_it(published,
     assert published_path(metadata) is None
 
 
-def test_reimporting_the_same_records_reproduces_the_perturbation_keys(monkeypatch):
-    # SW-20: keys were random per import, so the same CSV published different numbers.
-    from sus_explorer.data.parquet_store import cell_key
+def _secret_seen_by_worker(folder):
+    os.environ["PARQUET_DATA_DIR"] = folder
+    from sus_explorer.data.parquet_store import cell_key_secret
 
-    keys = [cell_key(f"doc-{i}") for i in range(200)]
-    assert keys == [cell_key(f"doc-{i}") for i in range(200)]
+    return cell_key_secret()
+
+
+def _fresh_folder(monkeypatch, folder):
+    from sus_explorer.data import parquet_store
+
+    monkeypatch.setenv("PARQUET_DATA_DIR", str(folder))
+    monkeypatch.setattr(parquet_store, "_secrets", {})
+    return parquet_store
+
+
+def test_reimporting_the_same_records_reproduces_the_perturbation_keys(monkeypatch, tmp_path):
+    # SW-20: keys were random per import, so the same CSV published different numbers.
+    store = _fresh_folder(monkeypatch, tmp_path / "a")
+    keys = [store.cell_key(f"doc-{i}") for i in range(200)]
     assert len(set(keys)) > 100  # spread over 0..255
-    monkeypatch.setenv("SUS_CELL_KEY_SECRET", "outro-segredo-" + "1" * 32)
-    assert [cell_key(f"doc-{i}") for i in range(200)] != keys  # unpredictable without the secret
-    monkeypatch.setenv("SUS_CELL_KEY_SECRET", "curto")
-    with pytest.raises(RuntimeError, match="SUS_CELL_KEY_SECRET"):
-        cell_key("doc-1")
+    secret = tmp_path / "a" / store.SECRET_FILE
+    assert stat.S_IMODE(secret.stat().st_mode) == 0o600  # created on first use, private
+    store = _fresh_folder(monkeypatch, tmp_path / "a")  # a later run reads the same key
+    assert [store.cell_key(f"doc-{i}") for i in range(200)] == keys
+    store = _fresh_folder(monkeypatch, tmp_path / "b")  # another installation, another key
+    assert [store.cell_key(f"doc-{i}") for i in range(200)] != keys
+
+
+def test_noise_key_is_never_replaced_and_refuses_tampering(monkeypatch, tmp_path):
+    store = _fresh_folder(monkeypatch, tmp_path)
+    secret = tmp_path / store.SECRET_FILE
+    secret.write_text("curto")
+    with pytest.raises(RuntimeError, match="Chave de ruído inválida"):
+        store.cell_key("doc-1")
+    assert secret.read_text() == "curto"  # reported, not silently regenerated
+    secret.unlink()
+    elsewhere = tmp_path / "fora"
+    elsewhere.write_text("a" * 64)
+    secret.symlink_to(elsewhere)
+    store = _fresh_folder(monkeypatch, tmp_path)
+    with pytest.raises(OSError):
+        store.cell_key("doc-1")  # never read through a link
+
+
+def test_concurrent_first_use_agrees_on_one_key(tmp_path):
+    import multiprocessing
+
+    context = multiprocessing.get_context("spawn")
+    with context.Pool(4) as pool:
+        keys = pool.map(_secret_seen_by_worker, [str(tmp_path)] * 8)
+    assert len(set(keys)) == 1
+    assert [p.name for p in tmp_path.iterdir()] == [".cell_key_secret"]  # no temporary left
 
 
 def test_identifier_is_stored_once_and_legacy_partitions_stay_valid():

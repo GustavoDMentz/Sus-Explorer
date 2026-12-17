@@ -27,7 +27,7 @@ def test_fresh_install_gets_random_secrets_private_env_and_folders(tmp_path):
     passwords = re.findall(r"^POSTGRES_(?:[A-Z]+_)?PASSWORD=(.*)$", env, re.M)
     assert len(passwords) == 6 and all(re.fullmatch(r"[0-9a-f]{32}", value) for value in passwords)
     assert len(set(passwords)) == 6
-    assert re.search(r"^SUS_CELL_KEY_SECRET=[0-9a-f]{64}$", env, re.M)
+    assert "SUS_CELL_KEY_SECRET" not in env  # the noise key is created with the data, not configured
     assert stat.S_IMODE((folder / ".env").stat().st_mode) == 0o600
     assert all((folder / "data" / name).is_dir() for name in ("raw", "parquet", "staging/duckdb-tmp"))
 

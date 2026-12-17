@@ -224,8 +224,6 @@ services:
       RAW_DATA_DIR: /data/raw
       PARQUET_DATA_DIR: /data/vacinacao
       DUCKDB_TEMP_DIRECTORY: /data/duckdb-tmp
-      # Chave do ruído de privacidade: mesma chave, mesmos números ao reimportar.
-      SUS_CELL_KEY_SECRET: ${SUS_CELL_KEY_SECRET:?Set SUS_CELL_KEY_SECRET in .env}
       # Abaixo do limite do contêiner, para o DuckDB usar disco em vez de morrer.
       DUCKDB_MEMORY_LIMIT: ${INGEST_DUCKDB_MEMORY_LIMIT:-1GB}
       DUCKDB_THREADS: ${DUCKDB_THREADS:-2}

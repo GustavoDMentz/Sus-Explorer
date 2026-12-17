@@ -8,6 +8,7 @@ import uuid
 import hashlib
 import hmac
 import re
+import secrets
 from functools import lru_cache
 from pathlib import Path, PureWindowsPath
 
@@ -94,7 +95,44 @@ def schema() -> pa.Schema:
     return pa.schema([(name, pa.string()) for name in names] + [("cell_key", pa.uint8())])
 
 
-MIN_CELL_KEY_SECRET = 32
+SECRET_FILE = ".cell_key_secret"
+_secrets: dict[Path, bytes] = {}
+
+
+def cell_key_secret() -> bytes:
+    """Perturbation secret of this data volume, created on first use (SW-20).
+
+    It lives next to the Parquets it protects, so copying or backing up the data
+    folder keeps it, and nobody has to configure it. Created atomically (written
+    to a temporary file, then hard-linked under its final name), so concurrent
+    workers all read the same value; never overwritten, never followed through a
+    link. Readable only by the importer's user (0600).
+    """
+    folder = root()
+    if folder in _secrets:
+        return _secrets[folder]
+    path = folder / SECRET_FILE
+    if not path.exists():
+        temporary = folder / f".{SECRET_FILE}.{os.getpid()}.{uuid.uuid4().hex}"
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            with os.fdopen(descriptor, "w") as stream:
+                stream.write(secrets.token_hex(32))
+                stream.flush()
+                os.fsync(stream.fileno())
+            try:
+                os.link(temporary, path)
+            except FileExistsError:
+                pass  # another worker created it first; use theirs
+        finally:
+            temporary.unlink(missing_ok=True)
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(descriptor) as stream:
+        value = stream.read().strip()
+    if not _HEX64.fullmatch(value):
+        raise RuntimeError(f"Chave de ruído inválida em {path.name}; restaure-a do backup da pasta Parquet")
+    _secrets[folder] = value.encode()
+    return _secrets[folder]
 
 
 def cell_key(record_key: str) -> int:
@@ -102,14 +140,10 @@ def cell_key(record_key: str) -> int:
 
     A key drawn at random changed on every reimport, so the same CSV published new
     numbers (and comparing both versions leaked information about small counts). With
-    the secret, reimporting reproduces every published value; without the secret,
-    the keys cannot be predicted. Keep SUS_CELL_KEY_SECRET with the backups.
+    the secret, reimporting reproduces every published value; without it, the keys
+    cannot be predicted from the public identifiers.
     """
-    secret = os.environ.get("SUS_CELL_KEY_SECRET", "")
-    if len(secret) < MIN_CELL_KEY_SECRET:
-        raise RuntimeError(f"Defina SUS_CELL_KEY_SECRET no .env com pelo menos {MIN_CELL_KEY_SECRET} "
-                           "caracteres aleatórios; guarde-o junto dos backups")
-    return hmac.new(secret.encode(), record_key.encode(), hashlib.sha256).digest()[0]
+    return hmac.new(cell_key_secret(), record_key.encode(), hashlib.sha256).digest()[0]
 
 
 def normalized(row: dict, uf: str) -> dict:

@@ -17,7 +17,7 @@ from pathlib import Path
 from .database import connect_ingest
 from ..csv_source import UFS, hash_file, open_reader
 from .repositories import IngestionRunRepository
-from ..parquet_store import PartitionWriter, normalized, published_path, root
+from ..parquet_store import PartitionWriter, cell_key_secret, normalized, published_path, root
 
 
 def _source_tail(path: Path) -> tuple[int | None, bytes, int]:
@@ -164,6 +164,7 @@ def ingest_parquet_many(path: Path, *, year: int, month: int, ufs: list[str], re
     workers = int(os.getenv("ETL_TRANSFORM_WORKERS", "2"))
     if not 1 <= workers <= 6:
         raise ValueError("ETL_TRANSFORM_WORKERS deve estar entre 1 e 6")
+    cell_key_secret()  # create it once here, before the workers start
     digest = source_sha256 or hash_file(path)
     valid_end, partial_tail, padding_bytes = _source_tail(path)
     own = connection is None

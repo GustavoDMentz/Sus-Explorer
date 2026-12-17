@@ -7,9 +7,8 @@ Cada versão diz o que muda e, em **Ação necessária**, o que quem já usa o s
 Correções da auditoria de engenharia de software (achados SW-xx).
 
 **Ação necessária**
-- Acrescente `SUS_CELL_KEY_SECRET` ao `.env` (32 ou mais caracteres aleatórios, `openssl rand -hex 32`). Sem ele, **todo** comando `docker compose` falha. Guarde o segredo junto dos backups.
 - `docker compose up -d --build` aplica a migração 020, que remove as tabelas da fase PostgreSQL analítica se estiverem vazias.
-- Reimporte as competências quando quiser os números reproduzíveis: a primeira reimportação muda cada contagem exibida em até ±2, uma única vez.
+- Reimporte as competências quando quiser os números reproduzíveis: a primeira reimportação muda cada contagem exibida em até ±2, uma única vez. A chave do ruído é criada sozinha na pasta Parquet (`.cell_key_secret`) e copiada pelo `scripts/backup_postgres.sh`; não há nada a configurar.
 
 **Correções de resultados**
 - Perguntas com intervalo de meses ("segundo semestre", "último trimestre", "de outubro a novembro") contam só o intervalo, e a resposta diz qual foi.

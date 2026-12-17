@@ -37,7 +37,7 @@ Requisitos: Docker Engine e Compose v2, e cerca de 10 GiB livres por competênci
 scripts/setup.sh
 ```
 
-O script cria o `.env` com seis senhas e o `SUS_CELL_KEY_SECRET` aleatórios (permissão 600; nunca sobrescreve um `.env` existente) e as pastas `data/raw`, `data/parquet` e `data/staging/duckdb-tmp`, que pertencem ao seu usuário, o mesmo que roda os contêineres (`APP_UID:APP_GID`). Guarde uma cópia do `.env` junto dos backups. Depois, suba os serviços:
+O script cria o `.env` com seis senhas aleatórias (permissão 600; nunca sobrescreve um `.env` existente) e as pastas `data/raw`, `data/parquet` e `data/staging/duckdb-tmp`, que pertencem ao seu usuário, o mesmo que roda os contêineres (`APP_UID:APP_GID`). Guarde uma cópia do `.env` junto dos backups. Depois, suba os serviços:
 
 ```bash
 docker compose up -d --build
@@ -59,7 +59,7 @@ O que muda em cada versão, e o que fazer, está em [CHANGELOG.md](CHANGELOG.md)
 
 As migrações só andam para frente. Antes de atualizar, faça um backup (`scripts/backup_postgres.sh <destino>`); para voltar, restaure-o e use a versão anterior do código.
 
-Desta versão em diante: acrescente `SUS_CELL_KEY_SECRET` ao `.env` antes de importar. A chave de ruído de cada registro passa a derivar desse segredo, e reimportar um mês reproduz os mesmos números; partições publicadas antes continuam válidas, mas mudam até ±2 na primeira reimportação. Guarde o segredo junto dos backups: sem ele, uma reimportação gera números diferentes dos divulgados.
+Desta versão em diante, a primeira importação cria sozinha a chave do ruído de privacidade, em `data/parquet/.cell_key_secret`, e reimportar um mês reproduz os mesmos números. Não há nada a configurar; `scripts/backup_postgres.sh` copia a chave junto do backup. Partições publicadas antes continuam válidas, mas mudam até ±2 na primeira reimportação.
 
 1. Acrescente ao `.env` `POSTGRES_INDEXER_PASSWORD` e, se quiser mudar os padrões, as demais variáveis novas de `.env.example`. Reduza `DUCKDB_MEMORY_LIMIT=4GB` para `1GB`: o limite vale por consulta.
 2. Ajuste o dono de `data/parquet` e `data/staging` para `APP_UID:APP_GID` (arquivos criados antes pertencem ao root).
@@ -176,7 +176,7 @@ Testes com PostgreSQL descartável requerem `SUS_EXPLORER_TEST_DB=1` e nome de b
 
 ## Deploy
 
-O Compose expõe só o Streamlit, em `${SUS_BIND_ADDRESS:-127.0.0.1}:8501`; PostgreSQL e Ollama ficam em redes internas (`compose.dev.yaml` os publica em 127.0.0.1 para diagnóstico). Os Parquets não entram no backup do PostgreSQL: com os ZIPs oficiais de `data/raw/` e o mesmo `SUS_CELL_KEY_SECRET`, reimportar reproduz exatamente os números publicados; sem os ZIPs, guarde também `data/parquet/`. O volume `postgres_data_v2` preserva os documentos entre reinícios, mas o projeto não agenda backup: execute `scripts/backup_postgres.sh <destino fora do volume>` (ou agende-o) e valide a restauração com `pg_restore --clean --if-exists` (o CI faz isso a cada execução). Um teste de `pg_dump` transmitido diretamente para `psql` em banco descartável restaurou os três documentos, seus metadados e os 15 chunks, sem criar arquivos locais. Para acesso remoto, configure proxy TLS, autenticação e backups dos volumes e de `data/parquet/`. `data/raw/`, `data/parquet/` e `data/staging/` não entram na imagem Docker nem no Git.
+O Compose expõe só o Streamlit, em `${SUS_BIND_ADDRESS:-127.0.0.1}:8501`; PostgreSQL e Ollama ficam em redes internas (`compose.dev.yaml` os publica em 127.0.0.1 para diagnóstico). Os Parquets não entram no backup do PostgreSQL: com os ZIPs oficiais de `data/raw/` e a chave `.cell_key_secret` que o script de backup copia, reimportar reproduz exatamente os números publicados; sem os ZIPs, guarde também `data/parquet/`. O volume `postgres_data_v2` preserva os documentos entre reinícios, mas o projeto não agenda backup: execute `scripts/backup_postgres.sh <destino fora do volume>` (ou agende-o) e valide a restauração com `pg_restore --clean --if-exists` (o CI faz isso a cada execução). Um teste de `pg_dump` transmitido diretamente para `psql` em banco descartável restaurou os três documentos, seus metadados e os 15 chunks, sem criar arquivos locais. Para acesso remoto, configure proxy TLS, autenticação e backups dos volumes e de `data/parquet/`. `data/raw/`, `data/parquet/` e `data/staging/` não entram na imagem Docker nem no Git.
 
 ## Solução de problemas
 

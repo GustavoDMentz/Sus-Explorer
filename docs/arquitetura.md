@@ -58,7 +58,7 @@ pergunta (chat)              filtros (formulário)
 Ameaça considerada: qualquer usuário, com quantas sessões quiser, que vê só agregados e quer a contagem exata de uma célula com 1 a 4 registros.
 
 - **Supressão:** contagens abaixo de `k` (padrão 5) não aparecem; num agrupamento, a menor célula visível também é ocultada (supressão complementar).
-- **Ruído:** cada contagem exibida recebe um ruído de −2 a +2, função da soma das chaves dos registros contados. A chave de cada registro é `HMAC-SHA256(SUS_CELL_KEY_SECRET, co_documento)`: a mesma consulta dá sempre o mesmo valor, reimportar reproduz os números divulgados, e sem o segredo as chaves não são previsíveis.
+- **Ruído:** cada contagem exibida recebe um ruído de −2 a +2, função da soma das chaves dos registros contados. A chave de cada registro é `HMAC-SHA256(segredo, co_documento)`, com um segredo aleatório criado pela primeira importação em `data/parquet/.cell_key_secret` (permissão 600, nunca sobrescrito): a mesma consulta dá sempre o mesmo valor, reimportar reproduz os números divulgados, e sem o segredo as chaves não são previsíveis a partir dos identificadores públicos.
 - **Idade:** só em faixas predefinidas (5 anos, décadas, 20–59, 60+, 80+).
 - **Limite conhecido:** não é privacidade diferencial formal. A média de muitos pares de consultas diferentes pode estimar uma célula pequena (achado SUS-09, parcial).
 
