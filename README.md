@@ -1,6 +1,6 @@
-# PET Explorer
+# SUS Explorer
 
-O PET Explorer consulta registros agregados de vacinação do SI-PNI a partir de CSVs oficiais fornecidos localmente. A interface apresenta disponibilidade, filtros, séries e respostas assistidas por Ollama. Os textos legislativos do RAG ficam separados da documentação técnica.
+O SUS Explorer consulta registros agregados de vacinação do SI-PNI a partir de CSVs oficiais fornecidos localmente. A interface apresenta disponibilidade, filtros, séries e respostas assistidas por Ollama. Os textos legislativos do RAG ficam separados da documentação técnica.
 
 ## Funcionalidades implementadas
 
