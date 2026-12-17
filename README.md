@@ -114,6 +114,8 @@ O serviço `index-docs` verifica os documentos persistidos e mantém o índice s
 
 O modelo não escreve texto que chegue ao usuário. Resultados calculados são apresentados por código. Respostas documentais são citações literais de frases inteiras da fonte, conferidas contra o texto armazenado: o modelo só escolhe os trechos. Se a escolha não passa na conferência, aparece o trecho escolhido deterministicamente ou "contexto insuficiente". O planejador continua usando o modelo, mas o plano é conferido contra a pergunta nos dois sentidos (filtros omitidos e inventados); restrições não representáveis, como tipo de dose, lote ou estabelecimento, são informadas como não suportadas.
 
+A **consulta por filtros** (página Explorar) monta o plano direto de campos escolhidos (cálculo, local, meses, vacina, sexo, faixa etária, base de data) e funciona com o Ollama desligado; o resultado passa pela mesma proteção de privacidade e pelo mesmo texto de resposta.
+
 Textos jurídicos novos são apenas preparados; a publicação exige que uma pessoa revise e aprove o hash:
 
 ```powershell

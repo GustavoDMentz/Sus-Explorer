@@ -25,6 +25,9 @@ from .schemas import QueryPlan
 from .conversation import refine_plan
 
 
+# Operations the filter form can build without a model.
+STRUCTURED_OPERATIONS = frozenset({"count", "group", "timeseries"})
+
 _DAILY_INTENT = re.compile(
     r"\b(?:dia\s+\d{1,2}|por\s+dia|dia\s+a\s+dia|"
     r"(?:últimos?|primeiro|segundo|terceiro)\s+dias?|"
@@ -117,7 +120,13 @@ class SUSExplorer:
                   error_type=type(exc).__name__)
             return {"status": "unavailable"}
 
-    def ask(self, question: str, *, context: dict | None = None) -> dict:
+    def ask(self, question: str, *, context: dict | None = None,
+            structured_plan: QueryPlan | None = None) -> dict:
+        """Answer a question; with ``structured_plan`` (the filter form) no model is used.
+
+        A structured plan skips classification and planning only: execution,
+        disclosure control, history and the answer follow the same path.
+        """
         request_started = time.perf_counter()
         profiling: dict[str, int | str | bool] = {"trace_id": str(uuid4())}
         intent = None
@@ -157,11 +166,18 @@ class SUSExplorer:
             raise ValueError("Question must be a non-empty string")
         if len(question.encode("utf-8")) > 4096:
             raise ValueError("Question exceeds the 4096-byte limit")
-        followup_plan = refine_plan(question, context)
+        if structured_plan is not None:
+            structured_plan = QueryPlan.model_validate(structured_plan.model_dump())
+            if structured_plan.operation not in STRUCTURED_OPERATIONS:
+                raise ValueError("Operação não disponível na consulta por filtros")
+        followup_plan = None if structured_plan is not None else refine_plan(question, context)
         classification_started = time.perf_counter()
         try:
-            intent, intent_source = ((context["intent"], "conversation_refinement") if followup_plan
-                                     else classify_intent(question, getattr(self.llm, "client", None)))
+            if structured_plan is not None:
+                intent, intent_source = "analytic", "structured_form"
+            else:
+                intent, intent_source = ((context["intent"], "conversation_refinement") if followup_plan
+                                         else classify_intent(question, getattr(self.llm, "client", None)))
             elapsed("classification_ms", classification_started)
             event("question_routed", trace_id=profiling["trace_id"], intent=intent,
                   strategy=intent_source)
@@ -174,7 +190,7 @@ class SUSExplorer:
             return finish({"needs_clarification": False, "clarification_question": None,
                            "missing": [], "missing_internal": [], "plan": {}, "result": None,
                            "answer": None, "sources": [], "failure": failure.model_dump()})
-        unsupported = unsupported_scope(question)
+        unsupported = None if structured_plan is not None else unsupported_scope(question)
         if unsupported and intent != "document":
             return finish({
                 "needs_clarification": True,
@@ -244,7 +260,7 @@ class SUSExplorer:
                 "history_status": "disabled",
                 "version_history": {"status": "disabled"},
             })
-        if _DAILY_INTENT.search(question):
+        if structured_plan is None and _DAILY_INTENT.search(question):
             return finish({
                 "needs_clarification": True,
                 "clarification_question": DAILY_QUERY_UNSUPPORTED,
@@ -256,7 +272,7 @@ class SUSExplorer:
             })
         planning_started = time.perf_counter()
         try:
-            plan = followup_plan or self.llm.plan(question)
+            plan = structured_plan or followup_plan or self.llm.plan(question)
         except Exception as exc:
             elapsed("planning_ms", planning_started)
             failure = classify_query_error(exc, stage="planning")
@@ -264,11 +280,16 @@ class SUSExplorer:
                            "missing": [], "missing_internal": [], "plan": {}, "result": None,
                            "answer": None, "sources": [], "failure": failure.model_dump()})
         elapsed("planning_ms", planning_started)
-        planner_source = "conversation_refinement" if followup_plan else getattr(self.llm, "last_planner_source", None)
+        planner_source = ("structured_form" if structured_plan is not None
+                          else "conversation_refinement" if followup_plan
+                          else getattr(self.llm, "last_planner_source", None))
         try:
-            plan = self._date_basis(question, plan, followup_plan is not None)
-            plan = self._context_year(question, plan, context)
-            plan, assumed_period = self._single_available_period(question, plan)
+            assumed_period = None
+            if structured_plan is None:
+                # These read the question text; a form already states every field.
+                plan = self._date_basis(question, plan, followup_plan is not None)
+                plan = self._context_year(question, plan, context)
+                plan, assumed_period = self._single_available_period(question, plan)
             plan = self._optional_geography(plan)
         except Exception as exc:
             failure = classify_query_error(exc, stage="availability")
@@ -499,7 +520,7 @@ class SUSExplorer:
             #
             # Mês NÃO é obrigatório:
             # year=2024, month=None significa o ano inteiro.
-            if plan.year is None:
+            if plan.year is None and not plan.has_interval():
                 missing.append("year")
             if plan.operation == "group" and not plan.group_by:
                 missing.append("group_by")

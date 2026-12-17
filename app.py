@@ -19,6 +19,8 @@ from sus_explorer.data.persistence.database import connect_reader
 from sus_explorer.text_safety import strip_remote_images
 from sus_explorer.rate_limit import allow_query
 from sus_explorer.streamlit_auth import logout_button, require_access
+from sus_explorer.lexicon import MONTH_NAMES, UF_NAMES
+from sus_explorer.structured_query import AGE_BANDS, DATE_BASES, GROUPS, OPERATIONS, SEXES, build_plan
 
 st.set_page_config(page_title='SUS Explorer', page_icon='◈', layout='wide',
                    initial_sidebar_state='expanded')
@@ -143,7 +145,6 @@ def execute_yoy_comparison(payload):
 
 
 configure_local_ai()
-from sus_explorer.lexicon import MONTH_NAMES
 try:
     publications = published_partitions(connect_db=connect_reader)
 except Exception:
@@ -222,7 +223,12 @@ if active_section == 'Explorar':
             explorer = get_explorer()
             explorer.llm.deterministic_enabled = True
             context = st.session_state.get('conversation_context')
-            payload = explorer.ask(pending_question, context=context) if context else explorer.ask(pending_question)
+            if pending_query.get('plan'):
+                # Filter form: the plan is complete and no model is used.
+                payload = explorer.ask(pending_question,
+                                       structured_plan=QueryPlan.model_validate(pending_query['plan']))
+            else:
+                payload = explorer.ask(pending_question, context=context) if context else explorer.ask(pending_question)
             if st.session_state.get('active_query_generation') == generation:
                 st.session_state['query_result'] = payload
                 st.session_state['result_question'] = pending_question
@@ -318,6 +324,43 @@ if active_section == 'Explorar':
                 st.session_state['query_question'] = example
                 begin_query()
                 st.rerun()
+
+    published_periods = sorted({(item['year'], item['month']) for item in (publications or {}).values()})
+    if published_periods:
+        with st.expander('Consultar por filtros (funciona sem IA)'):
+            with st.form('structured_query'):
+                first, second = st.columns(2)
+                operation = first.selectbox('O que calcular', list(OPERATIONS), format_func=OPERATIONS.get)
+                group_by = second.selectbox('Agrupar por (em "Doses por grupo")', list(GROUPS),
+                                            format_func=GROUPS.get)
+                uf_choice = st.selectbox('Local', [None, *UF_NAMES],
+                                         format_func=lambda code: 'Brasil (todas as UFs)' if code is None
+                                         else f'{UF_NAMES[code]} ({code})')
+                month_label = lambda period: f'{MONTH_NAMES[period[1] - 1]} de {period[0]}'
+                first, second = st.columns(2)
+                start = first.selectbox('De', published_periods, index=len(published_periods) - 1,
+                                        format_func=month_label)
+                end = second.selectbox('Até', published_periods, index=len(published_periods) - 1,
+                                       format_func=month_label)
+                vaccine = st.text_input('Vacina (opcional, nome ou sigla)', max_chars=64)
+                first, second, third = st.columns(3)
+                sex = first.selectbox('Sexo', list(SEXES))
+                age_band = second.selectbox('Faixa etária', list(AGE_BANDS))
+                basis = third.selectbox('Contar pela', list(DATE_BASES), format_func=DATE_BASES.get)
+                submitted = st.form_submit_button('Consultar')
+            if submitted:
+                try:
+                    structured, description = build_plan(
+                        operation=operation, start=start, end=end, uf=uf_choice, vaccine_text=vaccine,
+                        sex=sex, age_band=age_band, group_by=group_by, date_basis=basis)
+                except ValueError as exc:
+                    st.warning(str(exc))
+                else:
+                    st.session_state['query_question'] = description
+                    begin_query()
+                    if st.session_state.get('pending_query'):
+                        st.session_state['pending_query']['plan'] = structured.model_dump()
+                    st.rerun()
 
     chat_question = st.chat_input('Pergunte sobre doses, período e localidade disponíveis', key='chat_question',
                                   max_chars=1000)
