@@ -39,3 +39,11 @@ def test_session_settings_default_when_unset(monkeypatch):
 
     monkeypatch.delenv("SUS_SESSION_MAX_HOURS", raising=False)
     assert _bounded_setting("SUS_SESSION_MAX_HOURS", 8, 1, 72) == 8
+
+
+def test_declared_version_has_release_notes():
+    # SW-34: every version that reaches users says what changed and what to do.
+    from sus_explorer import __version__
+
+    notes = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert re.search(rf"^## {re.escape(__version__)}$", notes, re.M), f"CHANGELOG.md sem a versão {__version__}"

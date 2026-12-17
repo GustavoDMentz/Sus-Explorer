@@ -20,6 +20,7 @@ from sus_explorer.data.persistence.database import connect_reader
 from sus_explorer.text_safety import strip_remote_images
 from sus_explorer.rate_limit import allow_query
 from sus_explorer.streamlit_auth import logout_button, require_access
+from sus_explorer import __version__
 from sus_explorer.lexicon import MONTH_NAMES, UF_NAMES
 from sus_explorer.structured_query import AGE_BANDS, DATE_BASES, GROUPS, OPERATIONS, SEXES, build_plan
 
@@ -165,6 +166,7 @@ coverage_value = f'{len(available_ufs)} de {len(UFS)}' if publications is not No
 
 with st.sidebar:
     st.markdown('<div class="sidebar-identity"><div class="sidebar-brand">◈ <span>SUS Explorer</span></div><div class="sidebar-tagline">Inteligência verificável para dados públicos de vacinação</div></div>', unsafe_allow_html=True)
+    st.caption(f'Versão {__version__}')
     st.markdown('<div class="sidebar-section-label">NAVEGAÇÃO</div>', unsafe_allow_html=True)
     navigation = (
         ('Explorar', ':material/home:', 'nav_explore'),

@@ -61,6 +61,8 @@ def run(storage: StorageBudget | None = None) -> int:
         print(f"{'OK' if ok else 'PENDENTE'} {name}: {detail}")
         failures += not ok
 
+    from . import __version__
+    print(f"SUS Explorer {__version__}")
     report("Python", sys.version_info >= (3, 12), sys.version.split()[0]
            + (" (recomendado: 3.12)" if sys.version_info[:2] != (3, 12) else ""))
     for package in ("streamlit", "pydantic", "psycopg", "requests", "python-dotenv", "duckdb", "pyarrow"):

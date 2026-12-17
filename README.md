@@ -55,6 +55,8 @@ A GPU é opcional: `docker compose -f compose.yaml -f compose.gpu.yaml up -d`.
 
 ### Atualização de uma instalação existente
 
+O que muda em cada versão, e o que fazer, está em [CHANGELOG.md](CHANGELOG.md).
+
 Desta versão em diante: acrescente `SUS_CELL_KEY_SECRET` ao `.env` antes de importar. A chave de ruído de cada registro passa a derivar desse segredo, e reimportar um mês reproduz os mesmos números; partições publicadas antes continuam válidas, mas mudam até ±2 na primeira reimportação. Guarde o segredo junto dos backups: sem ele, uma reimportação gera números diferentes dos divulgados.
 
 1. Acrescente ao `.env` `POSTGRES_INDEXER_PASSWORD` e, se quiser mudar os padrões, as demais variáveis novas de `.env.example`. Reduza `DUCKDB_MEMORY_LIMIT=4GB` para `1GB`: o limite vale por consulta.
