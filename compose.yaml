@@ -239,6 +239,26 @@ services:
     entrypoint: ["python", "-m", "sus_explorer.data.persistence.local_csv"]
     command: ["--help"]
 
+  acquire:
+    <<: *unprivileged
+    build:
+      context: .
+      dockerfile: Dockerfile
+    profiles: ["ingest"]
+    # Baixa o ZIP oficial do mês e extrai o CSV: só internet, sem banco nem credenciais.
+    # A importação continua no ingest-csv, que confere o CSV contra este ZIP.
+    networks: [egress]
+    environment:
+      HOME: /tmp
+      RAW_DATA_DIR: /data/raw
+    volumes:
+      - ${RAW_DATA_DIR:-./data/raw}:/data/raw
+    mem_limit: 512m
+    cpus: 1
+    pids_limit: 64
+    entrypoint: ["python", "-m", "sus_explorer.data.acquire"]
+    command: ["--help"]
+
   purge:
     <<: *unprivileged
     build:

@@ -35,7 +35,7 @@ def test_only_the_app_is_published_and_on_a_configured_address(compose):
     assert env["SUS_BIND_ADDRESS"] == "${SUS_BIND_ADDRESS:-127.0.0.1}" and env["SUS_ACCESS_MODE"].startswith("${")
 
 
-@pytest.mark.parametrize("service", ["app", "migrate", "index-docs", "ingest-csv", "purge", "model-gateway"])
+@pytest.mark.parametrize("service", ["app", "migrate", "index-docs", "ingest-csv", "acquire", "purge", "model-gateway"])
 def test_application_containers_are_unprivileged(compose, service):
     svc = compose["services"][service]
     assert svc["read_only"] is True and svc["cap_drop"] == ["ALL"]
@@ -52,3 +52,11 @@ def test_every_service_has_memory_cpu_and_process_limits(compose):
     # One runaway service (a model load, a fork loop, a huge query) must not take the host.
     for name, svc in compose["services"].items():
         assert svc.get("mem_limit") and svc.get("cpus") and svc.get("pids_limit"), name
+
+
+def test_download_and_import_are_separated(compose):
+    # The downloader reaches the internet and nothing else; the importer reaches the database only.
+    acquire, ingest = compose["services"]["acquire"], compose["services"]["ingest-csv"]
+    assert nets(compose, "acquire") == {"egress"} and "egress" not in nets(compose, "ingest-csv")
+    assert not any("POSTGRES" in key for key in acquire.get("environment", {}))
+    assert any(volume.endswith(":/data/raw:ro") for volume in ingest["volumes"])

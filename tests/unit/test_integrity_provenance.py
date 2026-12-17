@@ -1,6 +1,7 @@
 """SUS-04/05: integrity is fail-closed and provenance says what was really checked."""
 import hashlib
 import os
+import stat
 import zipfile
 
 import pytest
@@ -131,3 +132,89 @@ def test_official_zip_is_checked_against_size_etag_and_member(tmp_path, monkeypa
         sv.verify_official_zip(archive, entry | {"etag": '"' + "0" * 32 + '-2"'}, hash_file(csv))
     with pytest.raises(ValueError, match="não é o conteúdo"):
         sv.verify_official_zip(archive, plain, "0" * 64)
+
+
+def test_unchanged_signature_skips_rehashing_but_any_change_forces_it(published, monkeypatch):
+    # SW-17: the signature recorded when the digest was computed spares a full re-read
+    # after each restart; replacing or writing the file changes it and the hash is checked.
+    from sus_explorer.data import parquet_store
+    from sus_explorer.data.parquet_store import stat_signature
+
+    path, metadata = published
+    metadata = metadata | {"parquet_signature": list(stat_signature(path))}
+    reads = []
+    monkeypatch.setattr(parquet_store, "_digest", lambda *args: reads.append(args) or metadata["parquet_sha256"])
+    assert published_path(metadata) == path.resolve() and reads == []
+
+    monkeypatch.undo()
+    monkeypatch.setenv("PARQUET_DATA_DIR", str(path.parents[3]))
+    stat = path.stat()
+    with path.open("r+b") as stream:  # same size, same inode, mtime restored
+        stream.seek(10)
+        stream.write(b"X")
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert published_path(metadata) is None
+
+
+def _secret_seen_by_worker(folder):
+    os.environ["PARQUET_DATA_DIR"] = folder
+    from sus_explorer.data.parquet_store import cell_key_secret
+
+    return cell_key_secret()
+
+
+def _fresh_folder(monkeypatch, folder):
+    from sus_explorer.data import parquet_store
+
+    monkeypatch.setenv("PARQUET_DATA_DIR", str(folder))
+    monkeypatch.setattr(parquet_store, "_secrets", {})
+    return parquet_store
+
+
+def test_reimporting_the_same_records_reproduces_the_perturbation_keys(monkeypatch, tmp_path):
+    # SW-20: keys were random per import, so the same CSV published different numbers.
+    store = _fresh_folder(monkeypatch, tmp_path / "a")
+    keys = [store.cell_key(f"doc-{i}") for i in range(200)]
+    assert len(set(keys)) > 100  # spread over 0..255
+    secret = tmp_path / "a" / store.SECRET_FILE
+    assert stat.S_IMODE(secret.stat().st_mode) == 0o600  # created on first use, private
+    store = _fresh_folder(monkeypatch, tmp_path / "a")  # a later run reads the same key
+    assert [store.cell_key(f"doc-{i}") for i in range(200)] == keys
+    store = _fresh_folder(monkeypatch, tmp_path / "b")  # another installation, another key
+    assert [store.cell_key(f"doc-{i}") for i in range(200)] != keys
+
+
+def test_noise_key_is_never_replaced_and_refuses_tampering(monkeypatch, tmp_path):
+    store = _fresh_folder(monkeypatch, tmp_path)
+    secret = tmp_path / store.SECRET_FILE
+    secret.write_text("curto")
+    with pytest.raises(RuntimeError, match="Chave de ruído inválida"):
+        store.cell_key("doc-1")
+    assert secret.read_text() == "curto"  # reported, not silently regenerated
+    secret.unlink()
+    elsewhere = tmp_path / "fora"
+    elsewhere.write_text("a" * 64)
+    secret.symlink_to(elsewhere)
+    store = _fresh_folder(monkeypatch, tmp_path)
+    with pytest.raises(OSError):
+        store.cell_key("doc-1")  # never read through a link
+
+
+def test_concurrent_first_use_agrees_on_one_key(tmp_path):
+    import multiprocessing
+
+    context = multiprocessing.get_context("spawn")
+    with context.Pool(4) as pool:
+        keys = pool.map(_secret_seen_by_worker, [str(tmp_path)] * 8)
+    assert len(set(keys)) == 1
+    assert [p.name for p in tmp_path.iterdir()] == [".cell_key_secret"]  # no temporary left
+
+
+def test_identifier_is_stored_once_and_legacy_partitions_stay_valid():
+    # SW-19: co_documento was stored twice (also as record_key).
+    from sus_explorer.data.parquet_store import LEGACY_COLUMNS, SCHEMA, normalized
+
+    row = normalized({"co_documento": "doc-1", "co_vacina": "9", "dt_vacina": "2026-05-10",
+                      "sg_uf_estabelecimento": "RS", "co_municipio_estabelecimento": "4314902"}, "RS")
+    assert "co_documento" not in SCHEMA.names and "co_documento" not in row and row["record_key"] == "doc-1"
+    assert LEGACY_COLUMNS == set(SCHEMA.names) | {"co_documento"}

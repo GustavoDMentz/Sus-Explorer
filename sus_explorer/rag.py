@@ -7,13 +7,13 @@ import os
 import re
 import time
 import traceback
-import unicodedata
 
 from psycopg.types.json import Jsonb
 
 from .data.persistence.database import connect_indexer, connect_reader
 from .ollama import OllamaClient
 from .query_history import event
+from .lexicon import fold
 
 
 INSUFFICIENT_CONTEXT = "Não encontrei informações suficientes nas fontes disponíveis para responder a esta pergunta com segurança."
@@ -42,8 +42,7 @@ _RETRIEVAL_STOPWORDS = {
 
 
 def _retrieval_terms(text: str) -> set[str]:
-    folded = "".join(char for char in unicodedata.normalize("NFKD", text.casefold())
-                     if not unicodedata.combining(char))
+    folded = fold(text)
     normalized = re.sub(r"[^a-z0-9]+", " ", folded)
     return {term[:-1] if term.endswith("s") and len(term) > 4 else term
             for term in normalized.split() if len(term) > 2 and term not in _RETRIEVAL_STOPWORDS}

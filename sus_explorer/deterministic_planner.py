@@ -6,39 +6,23 @@ No partial interpretation or guessing of missing parameters.
 from __future__ import annotations
 
 import re
-import unicodedata
 
+from sus_explorer.lexicon import FOLDED_MONTH_PATTERN, MONTH_NUMBERS, UF_ALIASES, UF_CODE_PATTERN, fold
 from sus_explorer.schemas import QueryPlan
 
-MONTHS = {
-    "janeiro": 1, "fevereiro": 2, "marco": 3, "abril": 4,
-    "maio": 5, "junho": 6, "julho": 7, "agosto": 8,
-    "setembro": 9, "outubro": 10, "novembro": 11, "dezembro": 12,
-}
-MONTH = "(?:" + "|".join(MONTHS) + ")"
-UF = "(?:AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO)"
+MONTHS = MONTH_NUMBERS
+MONTH = FOLDED_MONTH_PATTERN
+UF = UF_CODE_PATTERN
 YEAR = r"20\d{2}"
 
 # Official UF names are semantic aliases for their codes.  This remains a
 # conservative parser: it only returns a plan when every required dimension is
 # explicit; richer questions continue through the typed LLM planner.
-UF_ALIASES = {
-    "acre": "AC", "alagoas": "AL", "amapa": "AP", "amazonas": "AM",
-    "bahia": "BA", "ceara": "CE", "distrito federal": "DF", "espirito santo": "ES",
-    "goias": "GO", "maranhao": "MA", "mato grosso": "MT", "mato grosso do sul": "MS",
-    "minas gerais": "MG", "para": "PA", "paraiba": "PB", "parana": "PR",
-    "pernambuco": "PE", "piaui": "PI", "rio de janeiro": "RJ", "rio grande do norte": "RN",
-    "rio grande do sul": "RS", "estado gaucho": "RS", "gaucho": "RS",
-    "rondonia": "RO", "roraima": "RR", "santa catarina": "SC", "sao paulo": "SP",
-    "sergipe": "SE", "tocantins": "TO",
-}
 _LOCATION = "(?:" + "|".join(
     re.escape(name) for name in sorted(UF_ALIASES, key=len, reverse=True)
 ) + rf"|{UF})"
 
-def _normalize(value: str) -> str:
-    value = unicodedata.normalize("NFKD", value.casefold())
-    return "".join(char for char in value if not unicodedata.combining(char))
+_normalize = fold
 
 
 def _explicit_uf(question: str) -> str | None:

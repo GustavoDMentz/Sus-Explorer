@@ -12,13 +12,16 @@ from sus_explorer.schemas import QueryPlan
 from copy import deepcopy
 from sus_explorer.rag import INSUFFICIENT_CONTEXT
 from sus_explorer.streamlit_views import origin_label, render_result, render_document_sources
-from sus_explorer.streamlit_ui import install_app_shell, metric_card, query_loading, status_message
-from sus_explorer.availability import inspect_availability, published_partitions, LOCAL_ACQUIRED
+from sus_explorer.streamlit_ui import (install_app_shell, metric_card, query_loading, service_guidance,
+                                      status_message)
+from sus_explorer.availability import LOCAL_ACQUIRED, availability_report, local_publications
 from sus_explorer.data.csv_source import UFS
-from sus_explorer.data.persistence.database import connect_reader
 from sus_explorer.text_safety import strip_remote_images
 from sus_explorer.rate_limit import allow_query
 from sus_explorer.streamlit_auth import logout_button, require_access
+from sus_explorer import __version__
+from sus_explorer.lexicon import MONTH_NAMES, UF_NAMES
+from sus_explorer.structured_query import AGE_BANDS, DATE_BASES, GROUPS, OPERATIONS, SEXES, build_plan
 
 st.set_page_config(page_title='SUS Explorer', page_icon='◈', layout='wide',
                    initial_sidebar_state='expanded')
@@ -143,10 +146,8 @@ def execute_yoy_comparison(payload):
 
 
 configure_local_ai()
-MONTH_NAMES = ('janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho',
-               'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro')
 try:
-    publications = published_partitions(connect_db=connect_reader)
+    publications = local_publications()
 except Exception:
     publications = None
 latest_period = max(((item['year'], item['month']) for item in publications.values()), default=None) if publications is not None else None
@@ -164,6 +165,7 @@ coverage_value = f'{len(available_ufs)} de {len(UFS)}' if publications is not No
 
 with st.sidebar:
     st.markdown('<div class="sidebar-identity"><div class="sidebar-brand">◈ <span>SUS Explorer</span></div><div class="sidebar-tagline">Inteligência verificável para dados públicos de vacinação</div></div>', unsafe_allow_html=True)
+    st.caption(f'Versão {__version__}')
     st.markdown('<div class="sidebar-section-label">NAVEGAÇÃO</div>', unsafe_allow_html=True)
     navigation = (
         ('Explorar', ':material/home:', 'nav_explore'),
@@ -223,7 +225,12 @@ if active_section == 'Explorar':
             explorer = get_explorer()
             explorer.llm.deterministic_enabled = True
             context = st.session_state.get('conversation_context')
-            payload = explorer.ask(pending_question, context=context) if context else explorer.ask(pending_question)
+            if pending_query.get('plan'):
+                # Filter form: the plan is complete and no model is used.
+                payload = explorer.ask(pending_question,
+                                       structured_plan=QueryPlan.model_validate(pending_query['plan']))
+            else:
+                payload = explorer.ask(pending_question, context=context) if context else explorer.ask(pending_question)
             if st.session_state.get('active_query_generation') == generation:
                 st.session_state['query_result'] = payload
                 st.session_state['result_question'] = pending_question
@@ -275,7 +282,7 @@ if active_section == 'Explorar':
         if payload:
             state, state_label = status_message(payload)
             if state == 'service':
-                st.info(f'**{state_label}** Consulte o diagnóstico para o código técnico.')
+                st.info(f'**{state_label}** {service_guidance(payload)}')
             current_question = st.session_state.get('result_question', '')
             if current_question:
                 with st.chat_message('user', avatar=':material/person:'):
@@ -319,6 +326,43 @@ if active_section == 'Explorar':
                 st.session_state['query_question'] = example
                 begin_query()
                 st.rerun()
+
+    published_periods = sorted({(item['year'], item['month']) for item in (publications or {}).values()})
+    if published_periods:
+        with st.expander('Consultar por filtros (funciona sem IA)'):
+            with st.form('structured_query'):
+                first, second = st.columns(2)
+                operation = first.selectbox('O que calcular', list(OPERATIONS), format_func=OPERATIONS.get)
+                group_by = second.selectbox('Agrupar por (em "Doses por grupo")', list(GROUPS),
+                                            format_func=GROUPS.get)
+                uf_choice = st.selectbox('Local', [None, *UF_NAMES],
+                                         format_func=lambda code: 'Brasil (todas as UFs)' if code is None
+                                         else f'{UF_NAMES[code]} ({code})')
+                month_label = lambda period: f'{MONTH_NAMES[period[1] - 1]} de {period[0]}'
+                first, second = st.columns(2)
+                start = first.selectbox('De', published_periods, index=len(published_periods) - 1,
+                                        format_func=month_label)
+                end = second.selectbox('Até', published_periods, index=len(published_periods) - 1,
+                                       format_func=month_label)
+                vaccine = st.text_input('Vacina (opcional, nome ou sigla)', max_chars=64)
+                first, second, third = st.columns(3)
+                sex = first.selectbox('Sexo', list(SEXES))
+                age_band = second.selectbox('Faixa etária', list(AGE_BANDS))
+                basis = third.selectbox('Contar pela', list(DATE_BASES), format_func=DATE_BASES.get)
+                submitted = st.form_submit_button('Consultar')
+            if submitted:
+                try:
+                    structured, description = build_plan(
+                        operation=operation, start=start, end=end, uf=uf_choice, vaccine_text=vaccine,
+                        sex=sex, age_band=age_band, group_by=group_by, date_basis=basis)
+                except ValueError as exc:
+                    st.warning(str(exc))
+                else:
+                    st.session_state['query_question'] = description
+                    begin_query()
+                    if st.session_state.get('pending_query'):
+                        st.session_state['pending_query']['plan'] = structured.model_dump()
+                    st.rerun()
 
     chat_question = st.chat_input('Pergunte sobre doses, período e localidade disponíveis', key='chat_question',
                                   max_chars=1000)
@@ -368,8 +412,8 @@ if active_section == 'Disponibilidade':
     if check_local.button('Verificar disponibilidade local', key='catalog_check'):
         try:
             with st.spinner('Consultando a disponibilidade local…'):
-                st.session_state['catalog_result'] = inspect_availability(
-                    uf=catalog_uf, year=int(catalog_year), connect_db=connect_reader,
+                st.session_state['catalog_result'] = availability_report(
+                    uf=catalog_uf, year=int(catalog_year),
                     publications=publications)
         except Exception:
             st.session_state.pop('catalog_result', None)
@@ -381,8 +425,8 @@ if active_section == 'Disponibilidade':
             from sus_explorer.availability import refresh_official_catalogue
             with st.spinner('Consultando metadados publicados na fonte oficial…'):
                 manifest = refresh_official_catalogue(int(catalog_year))
-                st.session_state['catalog_result'] = inspect_availability(
-                    uf=catalog_uf, year=int(catalog_year), connect_db=connect_reader,
+                st.session_state['catalog_result'] = availability_report(
+                    uf=catalog_uf, year=int(catalog_year),
                     catalogue=lambda _years: manifest, publications=publications)
         except Exception:
             st.error('Não foi possível atualizar a fonte oficial agora. A disponibilidade local não foi alterada.')
@@ -402,6 +446,7 @@ if active_section == 'Disponibilidade':
                     'Registros locais': str(row['Registros locais']) if row['Registros locais'] is not None else '—',
                     'Última atualização': display_datetime(row['Última atualização']),
                     'Tamanho do recurso': display_bytes(row['Tamanho do recurso']),
+                    'Revisão da fonte': (row.get('Revisão da fonte') or '—') if catalog['remote_checked'] else 'Não consultada',
                 })
             st.dataframe(pd.DataFrame(visible_rows), hide_index=True, width='stretch')
             if catalog['remote_checked']:

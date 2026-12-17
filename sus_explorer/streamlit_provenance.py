@@ -4,7 +4,6 @@ These labels never mutate analytical classifications or infer enrichment.
 """
 from html import escape
 import pandas as pd
-import streamlit as st
 
 PROVENANCE_STYLES = {
     'DIRECT': {'color': '#16A34A', 'label': 'Observado', 'text': '#000000'},
@@ -25,32 +24,6 @@ def badge_html(classification):
             f'border:1px solid {style["color"]};border-left:5px solid {style["color"]};'
             'border-radius:0.35rem;color:inherit;background:transparent;">'
             f'{escape(provenance_label(classification))}</span>')
-
-
-def render_provenance_legend():
-    st.markdown('<div aria-label="Legenda de proveniência">' +
-                ''.join(badge_html(kind) for kind in PROVENANCE_STYLES) + '</div>',
-                unsafe_allow_html=True)
-    st.caption('Legenda: fonte observada · métrica calculada · contexto de fonte externa documentada. A legenda não indica que todas as categorias estão presentes neste resultado.')
-
-
-def install_provenance_styles():
-    # Keyed Streamlit containers avoid global overrides of app/theme foregrounds.
-    rules = []
-    for kind, style in PROVENANCE_STYLES.items():
-        rules.append(f'[class*="st-key-sus_prov_{kind}_"] {{'
-                     f'border-left:4px solid {style["color"]};padding-left:0.75rem;}}')
-    st.markdown('<style>' + ''.join(rules) + '</style>', unsafe_allow_html=True)
-
-
-def provenance_heading(title, classification, key):
-    with st.container(key=f'sus_prov_{classification}_{key}'):
-        st.subheader(f'{title} · {provenance_label(classification)}')
-
-
-def provenance_metric(container, label, value, classification, key):
-    with container.container(key=f'sus_prov_{classification}_{key}'):
-        st.metric(f'{label} · {provenance_label(classification)}', value)
 
 
 def documented_enrichment(row):

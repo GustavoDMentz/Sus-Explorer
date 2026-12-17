@@ -90,3 +90,18 @@ def test_manual_refresh_bypasses_the_fifteen_minute_catalogue_cache():
         assert calls == [([2026], True), ([2026], True)]
     finally:
         _catalogue_cache.clear()
+
+
+def test_revision_of_the_official_file_after_import_is_flagged():
+    from sus_explorer.availability import (REVISION_CHANGED, REVISION_NEWER, REVISION_UNCHANGED,
+                                           REVISION_UNKNOWN, source_revision)
+    imported = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    entry = {"etag": '"abc-3"', "content_length": 100, "last_modified": "Fri, 05 Dec 2026 10:00:00 GMT"}
+    verified = {"source_etag": '"abc-3"', "source_content_length": 100, "finished_at": imported}
+    assert source_revision(verified, entry) == REVISION_UNCHANGED
+    assert source_revision(verified, entry | {"etag": '"def-3"'}) == REVISION_CHANGED
+    assert source_revision(verified, entry | {"content_length": 101}) == REVISION_CHANGED
+    declared = {"source_etag": None, "finished_at": imported}
+    assert source_revision(declared, entry) == REVISION_NEWER
+    assert source_revision(declared, entry | {"last_modified": "Fri, 07 Aug 2026 15:20:38 GMT"}) == REVISION_UNKNOWN
+    assert source_revision(None, entry) is None and source_revision(verified, None) is None

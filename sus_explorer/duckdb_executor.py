@@ -22,15 +22,23 @@ from . import disclosure
 from .terminology import terminology
 
 
+def _filled(*columns: str) -> str:
+    """First non-empty column. Partitions published before SW-22 store empty fields as ''."""
+    return 'coalesce(' + ', '.join(f"nullif(trim({column}), '')" for column in columns) + ')'
+
+
+SEX = _filled('tp_sexo_paciente', 'co_sexo')
+NOT_INFORMED = 'Não informado'
 GROUP = {
     'uf': 'sg_uf_estabelecimento',
-    'municipality': 'no_municipio_estabelecimento',
-    'sex': 'coalesce(tp_sexo_paciente, co_sexo)',
+    # By IBGE code: 232 names repeat across UFs, and spellings vary (SW-23).
+    'municipality': 'co_municipio_estabelecimento',
+    'sex': SEX,
     'age': "CASE WHEN try_cast(nu_idade_paciente AS INTEGER) BETWEEN 0 AND 120 THEN concat((try_cast(nu_idade_paciente AS INTEGER)//5)*5, '-', (try_cast(nu_idade_paciente AS INTEGER)//5)*5+4) END",
-    'dose': 'coalesce(ds_tipo_dose, ds_dose_vacina, co_dose_vacina, co_dose)',
-    'facility': 'coalesce(co_cnes_estabelecimento, co_cnes)',
-    'system_origin': 'coalesce(ds_sistema_origem, co_sistema_origem)',
-    'race': 'coalesce(no_raca_cor_paciente, co_raca_cor_paciente, co_raca_cor)',
+    'dose': _filled('ds_tipo_dose', 'ds_dose_vacina', 'co_dose_vacina', 'co_dose'),
+    'facility': _filled('co_cnes_estabelecimento', 'co_cnes'),
+    'system_origin': _filled('ds_sistema_origem', 'co_sistema_origem'),
+    'race': _filled('no_raca_cor_paciente', 'co_raca_cor_paciente', 'co_raca_cor'),
     'vaccine': 'co_vacina',
 }
 
@@ -118,8 +126,9 @@ def _source_provenance(used: list[dict]) -> dict:
                                      'parquet_sha256': item.get('parquet_sha256'),
                                      'source_origin': item.get('source_origin') or 'operator_declared'}
                                     for item in sorted(used, key=lambda i: (i['year'], i['month'], i['uf']))]}
-    if len(sources) == 1 and next(iter(sources)):
-        result['source_sha256'] = next(iter(sources))
+    only = next(iter(sources)) if len(sources) == 1 else None
+    if only:
+        result['source_sha256'] = only
     return result
 
 
@@ -143,10 +152,14 @@ class DuckDBQueryExecutor:
         if plan.operation not in {'count', 'group', 'timeseries', 'latency'}:
             raise ValueError('Operação não suportada')
         started = time.perf_counter()
-        periods = (list(months(plan.start_year, plan.start_month, plan.end_year, plan.end_month))
-                   if plan.operation == 'timeseries' else
-                   [(plan.year, plan.month)] if plan.month else
-                   [(plan.year, month) for month in range(1, 13)])
+        # A complete interval always wins: count, group and latency over "July to
+        # December" must not fall back to the whole year (SW-15).
+        if plan.operation == 'timeseries' or plan.has_interval():
+            periods = list(months(plan.start_year, plan.start_month, plan.end_year, plan.end_month))
+        elif plan.year is None:
+            raise ValueError('Informe o ano ou um intervalo mensal completo')
+        else:
+            periods = [(plan.year, plan.month)] if plan.month else [(plan.year, month) for month in range(1, 13)]
         selected_ufs = [plan.uf] if plan.uf else sorted(UFS)
         files = [(year, month, f'ano={year}/mes={month:02d}/uf={uf}')
                  for year, month in periods for uf in selected_ufs]
@@ -214,14 +227,15 @@ class DuckDBQueryExecutor:
             ('co_municipio_estabelecimento = ?', plan.municipality_code),
             ('upper(no_municipio_estabelecimento) = ?', plan.municipality_name.upper() if plan.municipality_name else None),
             ('co_vacina = ?', plan.vaccine_code),
-            ('coalesce(tp_sexo_paciente,co_sexo) = ?', plan.sex),
+            (f'{SEX} = ?', plan.sex),
             ('try_cast(nu_idade_paciente AS INTEGER) >= ?', plan.age_min),
             ('try_cast(nu_idade_paciente AS INTEGER) <= ?', plan.age_max),
         ):
             if value is not None:
                 predicates.append(expression); values.append(value)
         if plan.vaccine_text:
-            predicates.append('(upper(coalesce(ds_vacina, sg_imunobiologico, ds_nome, \'\')) LIKE ? OR co_vacina IN (SELECT unnest(?)))')
+            predicates.append(f"(upper(coalesce({_filled('ds_vacina', 'sg_imunobiologico', 'ds_nome')}, '')) LIKE ? "
+                              "OR co_vacina IN (SELECT unnest(?)))")
             values.extend(['%' + plan.vaccine_text.upper() + '%', _vaccine_codes(plan.vaccine_text, notices)])
         if application:
             start = min(periods)
@@ -239,10 +253,27 @@ class DuckDBQueryExecutor:
             expression = GROUP.get(plan.group_by)
             if expression is None: raise ValueError('group_by inválido')
             total, total_key = connection.execute('SELECT count(*), coalesce(sum(cell_key), 0) FROM records' + where, values).fetchone()
-            grouped = connection.execute(f'SELECT {expression} AS value, count(*) AS n, coalesce(sum(cell_key), 0) FROM records{where} GROUP BY 1 ORDER BY n DESC, value NULLS LAST LIMIT ?', [*values, min(plan.top_n, 100)]).fetchall()
+            labels = {}
+            if plan.group_by == 'municipality':
+                # Label each code with the name its own records use most, and its UF.
+                named = connection.execute(
+                    f"SELECT {expression} AS value, count(*) AS n, coalesce(sum(cell_key), 0), "
+                    f"mode(nullif(trim(no_municipio_estabelecimento), '')), mode(sg_uf_estabelecimento) "
+                    f"FROM records{where} GROUP BY 1 ORDER BY n DESC, value NULLS LAST LIMIT ?",
+                    [*values, min(plan.top_n, 100)]).fetchall()
+                labels = {code: f'{name} ({uf})' if name else f'Município {code}'
+                          for code, _, _, name, uf in named if code is not None}
+                grouped = [(code, count, key) for code, count, key, _, _ in named]
+            else:
+                grouped = connection.execute(f'SELECT {expression} AS value, count(*) AS n, coalesce(sum(cell_key), 0) FROM records{where} GROUP BY 1 ORDER BY n DESC, value NULLS LAST LIMIT ?', [*values, min(plan.top_n, 100)]).fetchall()
             keys = {value: key for value, _, key in grouped}
             grouped = [(value, count) for value, count, _ in grouped]
-            rows = [{'value': value, 'count': count} for value, count in grouped]
+            # Missing values are an explicit category, never a blank label.
+            rows = [{'value': NOT_INFORMED if value is None else labels.get(value, value), 'count': count}
+                    for value, count in grouped]
+            if plan.group_by == 'municipality':
+                for row, (value, _) in zip(rows, grouped):
+                    row['code'] = value
             if plan.group_by == 'vaccine':
                 concepts = {value: _concept(value, notices) for value, _ in grouped}
                 rows = [{'code': value, 'count': count,

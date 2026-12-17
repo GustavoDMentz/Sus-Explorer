@@ -17,32 +17,31 @@ becomes a clarification: a broader count is never executed in its place.
 from __future__ import annotations
 
 import re
-import unicodedata
 from functools import lru_cache
 
-from .deterministic_planner import UF_ALIASES
+from .lexicon import FOLDED_MONTH_PATTERN, MONTH_NUMBERS, UF_ALIASES, fold
 from .geography import municipalities, resolve_municipality
 from .schemas import VALID_UFS, QueryPlan
 
 
-_MONTHS = {
-    "janeiro": 1, "fevereiro": 2, "marco": 3, "abril": 4,
-    "maio": 5, "junho": 6, "julho": 7, "agosto": 8,
-    "setembro": 9, "outubro": 10, "novembro": 11, "dezembro": 12,
-}
-_MONTH_NAME = "|".join(_MONTHS)
+_MONTHS = MONTH_NUMBERS
+_MONTH_NAME = FOLDED_MONTH_PATTERN
 _TEXT_PERIOD = re.compile(rf"\b(?P<month>{_MONTH_NAME})\s+de\s+(?P<year>20\d{{2}})\b")
 _TEXT_RANGE = re.compile(
     rf"\b(?:de|entre)\s+(?P<start>{_MONTH_NAME})\s+(?:a|ate|e)\s+"
     rf"(?P<end>{_MONTH_NAME})\s+de\s+(?P<year>20\d{{2}})\b"
 )
 _NUMERIC_PERIOD = re.compile(r"\b(?P<month>0?[1-9]|1[0-2])[./-](?P<year>20\d{2})\b")
+_ORDINAL = {"primeiro": 1, "1o": 1, "1": 1, "segundo": 2, "2o": 2, "2": 2,
+            "terceiro": 3, "3o": 3, "3": 3, "quarto": 4, "4o": 4, "4": 4}
+_SEMESTER = re.compile(r"\b(?P<n>primeiro|segundo|1o|2o|1|2)\s+semestre\s+de\s+(?P<year>20\d{2})\b")
+_QUARTER = re.compile(
+    r"\b(?P<n>primeiro|segundo|terceiro|quarto|ultimo|1o|2o|3o|4o|1|2|3|4)\s+trimestre\s+de\s+(?P<year>20\d{2})\b"
+)
 _YEAR = re.compile(r"\b(20\d{2})\b")
 
 
-def _normalize(value: str) -> str:
-    folded = unicodedata.normalize("NFKD", value.casefold())
-    return "".join(char for char in folded if not unicodedata.combining(char))
+_normalize = fold
 
 
 def _explicit_periods(question: str) -> set[tuple[int, int]]:
@@ -54,7 +53,26 @@ def _explicit_periods(question: str) -> set[tuple[int, int]]:
                    for month in (match["start"], match["end"]))
     periods.update((int(match["year"]), int(match["month"]))
                    for match in _NUMERIC_PERIOD.finditer(normalized))
+    # Semesters and quarters are intervals: only their first and last months matter.
+    for match in _SEMESTER.finditer(normalized):
+        first = 1 if _ORDINAL[match["n"]] == 1 else 7
+        periods.update({(int(match["year"]), first), (int(match["year"]), first + 5)})
+    for match in _QUARTER.finditer(normalized):
+        quarter = 4 if match["n"] == "ultimo" else _ORDINAL[match["n"]]
+        first = 3 * quarter - 2
+        periods.update({(int(match["year"]), first), (int(match["year"]), first + 2)})
     return periods
+
+
+def _explicit_interval(question: str) -> tuple[tuple[int, int], tuple[int, int]] | None:
+    """The one interval the question names (a range, semester or quarter), if exactly one."""
+    normalized = _normalize(question)
+    matches = (list(_TEXT_RANGE.finditer(normalized)) + list(_SEMESTER.finditer(normalized))
+               + list(_QUARTER.finditer(normalized)))
+    periods = _explicit_periods(question)
+    if len(matches) != 1 or len(periods) != 2:
+        return None
+    return min(periods), max(periods)
 
 
 def _period_issues(question: str, normalized: str, plan: QueryPlan) -> list[str]:
@@ -71,10 +89,18 @@ def _period_issues(question: str, normalized: str, plan: QueryPlan) -> list[str]
                 end = (plan.end_year, plan.end_month)
                 if any(not start <= period <= end for period in periods) or start != min(periods) or end != max(periods):
                     issues.append("período")
+        elif plan.has_interval():
+            # An aggregate over an interval must cover exactly the months asked.
+            if ((plan.start_year, plan.start_month) != min(periods)
+                    or (plan.end_year, plan.end_month) != max(periods)):
+                issues.append("período")
         elif len(periods) != 1 or (plan.year, plan.month) != next(iter(periods)):
             issues.append("período")
     elif years:
-        if monthly:
+        if not monthly and plan.has_interval():
+            # The question names only a year: an interval inside it is invented.
+            issues.append("período")
+        elif monthly:
             if any(plan.start_year is None or plan.end_year is None or
                    not plan.start_year <= year <= plan.end_year for year in years):
                 issues.append("ano")
@@ -225,8 +251,14 @@ def _mentioned_vaccines(question: str, normalized: str) -> tuple[set[str], set[s
 
 
 _RANKING = re.compile(
-    r"\b(?:quais|qual|que)\s+(?:os\s+|as\s+)?(vacinas?|imunizantes?|estados?|ufs?|municipios?|cidades?)\b"
+    r"\b(?:quais|qual|que)\s+(?:foram\s+|sao\s+)?(?:os\s+|as\s+)?"
+    r"(vacinas?|imunizantes?|imunobiologicos?|estados?|ufs?|municipios?|cidades?)\b"
     r"[^?.]*\b(?:mais|menos|maior|menor|maiores|menores)\b")
+# "Vacinas mais aplicadas", "municípios com mais doses": a ranking without "quais".
+_RANKED_SUBJECT = re.compile(
+    r"\b(vacinas?|imunizantes?|imunobiologicos?|estados?|ufs?|municipios?|cidades?)\s+"
+    r"(?:com\s+)?(?:mais|maior(?:es)?)\b")
+GROUP_DIMENSIONS = frozenset(_GROUP_WORDS.values())
 
 
 def _requested_grouping(normalized: str) -> str | None:
@@ -235,8 +267,13 @@ def _requested_grouping(normalized: str) -> str | None:
     if match and match.group(1) in _GROUP_WORDS:
         return _GROUP_WORDS[match.group(1)]
     # "Quais vacinas foram mais aplicadas...": a ranking is a grouping, not a total.
-    ranking = _RANKING.search(normalized)
+    ranking = _RANKING.search(normalized) or _RANKED_SUBJECT.search(normalized)
     return _GROUP_WORDS.get(ranking.group(1)) if ranking else None
+
+
+def requested_grouping(question: str) -> str | None:
+    """The grouping a question asks for; the one definition the planner and the check share."""
+    return _requested_grouping(_normalize(question))
 
 
 def semantic_issues(question: str, plan: QueryPlan) -> tuple[list[str], list[str]]:
@@ -331,7 +368,7 @@ _SLOT_LABELS = re.compile(
 
 
 def fill_explicit_slots(question: str, plan: QueryPlan) -> QueryPlan:
-    """Fill a count/group plan's year, month and UF when the question states exactly one.
+    """Fill a count/group plan's year, month, interval and UF when the question states exactly one.
 
     Calibrates a small model that asks for data the question already gives
     ("Doses por sexo em Minas Gerais em abril de 2026" -> "de qual ano?"). The
@@ -362,6 +399,17 @@ def fill_explicit_slots(question: str, plan: QueryPlan) -> QueryPlan:
         elif (plan.month is None and not periods and len(years) == 1
               and not re.search(rf"\b(?:{_MONTH_NAME})\b", normalized)):
             payload["year"] = next(iter(years))
+    interval_fields = ("start_year", "start_month", "end_year", "end_month")
+    partial = [name for name in interval_fields if getattr(plan, name) is not None]
+    if (partial and len(partial) < 4 and _explicit_interval(question) is None
+            and all(name.endswith("year") and getattr(plan, name) == payload["year"] for name in partial)):
+        # A half-filled interval that only repeats the year carries no restriction;
+        # the result still has to pass the two-way coverage check below.
+        for name in partial:
+            payload[name] = None
+    if (plan.month is None and all(getattr(plan, name) is None for name in interval_fields)
+            and (interval := _explicit_interval(question))):
+        (payload["start_year"], payload["start_month"]), (payload["end_year"], payload["end_month"]) = interval
     if plan.uf is None and plan.group_by != "uf":
         states = _mentioned_states(question, normalized)
         if len(states) == 1:
@@ -374,7 +422,7 @@ def fill_explicit_slots(question: str, plan: QueryPlan) -> QueryPlan:
         return plan
     if clarifying:
         unsupported, issues = semantic_issues(question, candidate)
-        if unsupported or issues or candidate.year is None:
+        if unsupported or issues or (candidate.year is None and not candidate.has_interval()):
             return plan
     return candidate
 

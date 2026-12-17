@@ -72,13 +72,19 @@ def project(row: dict, uf: str, *, csv_source: bool = False) -> tuple[str, dict,
     row_uf = _text(row.get("sg_uf_estabelecimento"), "sg_uf_estabelecimento", max_length=2)
     if row_uf != uf:
         raise ValueError("Source UF differs from selected partition")
+    # The first field that is actually filled: in the CSV an empty field is "", not None,
+    # and an empty ds_tipo_dose used to reject a row whose co_dose_vacina was valid (SW-21).
     dose = next((row[name] for name in ("ds_tipo_dose", "ds_dose_vacina", "co_dose_vacina", "co_dose")
-                 if name in row and row[name] is not None), None)
+                 if isinstance(row.get(name), str) and row[name].strip()
+                 or row.get(name) is not None and not isinstance(row.get(name), str)), None)
     dose = _text(dose, "dose") if dose is not None else None
     vaccination_date = _date(row.get("dt_vacina"))
     payload = {}
     # Minimization: only allowlisted columns are persisted (see payload_policy).
     kept = {name: value for name, value in row.items() if name in allowed_columns()} if csv_source else filter_row(row)[0]
+    # An empty field is missing, not a category: stored as NULL so fallbacks work (SW-22).
+    kept = {name: None if isinstance(value, str) and not value.strip() else value
+            for name, value in kept.items()}
     for name, value in kept.items():
         if isinstance(value, (date, datetime)):
             value = value.isoformat()

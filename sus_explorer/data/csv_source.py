@@ -6,10 +6,12 @@ import hashlib
 from contextlib import contextmanager
 from pathlib import Path
 
+from ..lexicon import UF_CODES
+
 
 REQUIRED = {"co_documento", "co_vacina", "dt_vacina",
             "co_municipio_estabelecimento", "sg_uf_estabelecimento"}
-UFS = set("AC AL AP AM BA CE DF ES GO MA MT MS MG PA PB PR PE PI RJ RN RS RO RR SC SP SE TO".split())
+UFS = set(UF_CODES)
 # A real row is a few kilobytes; without a bound, a file with no line breaks
 # would be read into memory as a single line.
 MAX_LINE_CHARS = 1024 * 1024

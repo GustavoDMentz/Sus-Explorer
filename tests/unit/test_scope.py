@@ -11,6 +11,11 @@ from sus_explorer.service import SUSExplorer
     ("Quantos pacientes únicos foram vacinados?", "pacientes"),
     ("Qual foi o valor financeiro dos procedimentos?", "financeiros"),
     ("Qual é a cobertura vacinal?", "cobertura"),
+    # SW-24: forms that the old pattern let through and the model ran as dose counts.
+    ("Quantas pessoas foram vacinadas no RS em 2026?", "pessoas"),
+    ("Quantas pessoas tomaram vacina contra gripe?", "pessoas"),
+    ("Quantos vacinados há em Minas Gerais?", "pessoas"),
+    ("Quantos indivíduos já foram imunizados?", "pessoas"),
 ])
 def test_unsupported_semantics_are_detected(question, label):
     assert label in unsupported_scope(question)
@@ -44,3 +49,12 @@ def test_scope_guard_runs_before_planner_and_database():
     assert "eventos de doses" in response["clarification_question"]
     explorer.llm.plan.assert_not_called()
     explorer.executor.execute.assert_not_called()
+
+
+@pytest.mark.parametrize("question", [
+    "Quantas doses foram aplicadas em pessoas de 60 anos ou mais no RS?",
+    "Quantas doses de vacina contra gripe foram aplicadas em 2026?",
+    "Quais vacinas foram mais aplicadas na Bahia?",
+])
+def test_dose_questions_mentioning_people_stay_in_scope(question):
+    assert unsupported_scope(question) is None

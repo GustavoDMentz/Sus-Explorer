@@ -4,14 +4,17 @@ import unicodedata
 from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .lexicon import UF_CODES
+
 
 Operation = Literal["count", "group", "timeseries", "latency", "temporal"]
 PlanStatus = Literal["ready", "needs_clarification"]
 ResultClassification = Literal["DIRECT", "DERIVED", "ENRICHED"]
 MAX_MONTHLY_INTERVAL_MONTHS = 36
-VALID_UFS = frozenset(
-    "AC AL AP AM BA CE DF ES GO MA MT MS MG PA PB PR PE PI RJ RN RS RO RR SC SP SE TO".split()
-)
+VALID_UFS = frozenset(UF_CODES)
+# Dimensions a plan may group by; duckdb_executor.GROUP maps each to SQL (SW-12).
+GROUP_BY_VALUES = frozenset({"uf", "municipality", "sex", "age", "dose", "facility",
+                             "system_origin", "race", "vaccine"})
 MAX_TEXT_FILTER_CHARS = 128
 DAILY_QUERY_UNSUPPORTED = (
     "Consultas diárias não são suportadas. Reformule a pergunta para um mês ou ano."
@@ -210,4 +213,29 @@ class QueryPlan(BaseModel):
 
         if self.operation is None:
             raise ValueError("Plano ready exige operation.")
+        if self.operation in ("count", "group", "latency"):
+            self.validate_aggregate_interval()
         return self
+
+    def validate_aggregate_interval(self) -> None:
+        """An aggregate over months either names one period or one complete interval.
+
+        A partial interval, or one that disagrees with year/month, has no single
+        meaning; executing it would silently count a different period.
+        """
+        start_year, start_month = self.start_year, self.start_month
+        end_year, end_month = self.end_year, self.end_month
+        bounds = (start_year, start_month, end_year, end_month)
+        if all(value is None for value in bounds):
+            return
+        if start_year is None or start_month is None or end_year is None or end_month is None:
+            raise ValueError("Monthly interval requires start_year, start_month, end_year and end_month")
+        monthly_interval_months(start_year, start_month, end_year, end_month)
+        if self.month is not None:
+            raise ValueError("Choose month or a monthly interval, not both")
+        if self.year is not None and not start_year <= self.year <= end_year:
+            raise ValueError("year lies outside the monthly interval")
+
+    def has_interval(self) -> bool:
+        return all(getattr(self, name) is not None for name in
+                   ("start_year", "start_month", "end_year", "end_month"))

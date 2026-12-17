@@ -200,8 +200,7 @@ def check_age_group(low: int | None, high: int | None) -> None:
     if low is None and high is None:
         return
     start = 0 if low is None else low
-    open_ended = high is None or high >= MAX_AGE
-    if open_ended:
+    if high is None or high >= MAX_AGE:
         allowed = start in (60, 80)
     else:
         width = high - start + 1

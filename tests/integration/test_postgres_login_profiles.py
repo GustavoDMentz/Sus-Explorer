@@ -91,10 +91,12 @@ def test_migrations_run_as_the_migrator_profile_and_leave_every_table_to_its_gro
     with login_connection("migrator") as admin:
         applied = migrate(admin, schema=schema)
         assert migrate(admin, schema=schema) == []
-    assert applied[-1] == "019_audit_hardening.sql" and len(applied) == 19
+    assert applied[-1] == "020_remove_phase2_tables.sql" and len(applied) == 20
     owners = {row["tablename"]: row["tableowner"] for row in superuser.execute(
         "SELECT tablename, tableowner FROM pg_tables WHERE schemaname = %s", (schema,)).fetchall()}
     owners.pop("schema_migrations", None)             # bookkeeping table, created by the runner
+    # A fresh database holds no phase-2 rows, so migration 020 removed those tables (SW-05).
+    assert not {"datasus_raw_records", "immunization_records", "acquisition_jobs"} & set(owners)
     assert owners and set(owners.values()) == {"sus_explorer_migrator"}     # includes the RAG tables (010)
 
 
@@ -110,13 +112,12 @@ def test_reader_profile_is_read_only_everywhere(profiles):
     with login_connection("reader") as reader:
         for table in ("datasus_ingestion_runs", "knowledge_documents", "knowledge_chunks"):
             assert reader.execute(f"SELECT count(*) AS n FROM {table}").fetchone()["n"] == 0
-        for table in ("datasus_raw_records", "immunization_records"):
-            denied(reader, f"SELECT count(*) FROM {table}")
+        denied(reader, "SELECT count(*) FROM knowledge_indexing_attempts")
         denied(reader, "INSERT INTO knowledge_documents (title, source, source_type, original_reference, "
                        "content_hash, embedding_model) VALUES ('t','s','markdown','r','" + "a" * 64 + "','m')")
         denied(reader, "INSERT INTO query_history DEFAULT VALUES")
         denied(reader, "INSERT INTO datasus_ingestion_runs DEFAULT VALUES")
-        denied(reader, "DELETE FROM datasus_raw_records")
+        denied(reader, "DELETE FROM datasus_ingestion_runs")
         denied(reader, "CREATE TABLE attacker_table (id integer)")
 
 
@@ -129,7 +130,7 @@ def test_indexer_login_writes_only_the_knowledge_tables(profiles):
         indexer.commit()
         assert not indexer.execute("SELECT rolsuper FROM pg_roles WHERE rolname=current_user").fetchone()["rolsuper"]
         denied(indexer, "DELETE FROM knowledge_documents")
-        denied(indexer, "SELECT count(*) FROM datasus_raw_records")
+        denied(indexer, "SELECT count(*) FROM query_history")
         denied(indexer, "SELECT count(*) FROM datasus_ingestion_runs")
         denied(indexer, "CREATE TABLE attacker_table (id integer)")
 
@@ -142,8 +143,8 @@ def test_history_login_writes_history_only(profiles):
             VALUES (%s, 'count', '{}'::jsonb, 'duckdb', 'SUCCESS', 1, '{}'::jsonb)""", (uuid4(),))
         history.commit()
         assert history.execute("SELECT count(*) AS n FROM query_history").fetchone()["n"] == 1
-        denied(history, "SELECT count(*) FROM datasus_raw_records")
-        denied(history, "INSERT INTO immunization_records DEFAULT VALUES")
+        denied(history, "SELECT count(*) FROM datasus_ingestion_runs")
+        denied(history, "INSERT INTO datasus_purge_audit DEFAULT VALUES")
         denied(history, "DELETE FROM query_history")
         denied(history, "UPDATE analytical_result_versions SET result_hash = repeat('a', 64)")
         denied(history, "TRUNCATE analytical_result_versions")
@@ -155,8 +156,8 @@ def test_ingest_login_cannot_read_the_rag_tables(profiles):
     _, login_connection, _, _ = profiles
     with login_connection("ingest") as ingest:
         denied(ingest, "SELECT count(*) FROM knowledge_documents")
-        denied(ingest, "DROP TABLE datasus_raw_records")
-        denied(ingest, "DELETE FROM datasus_raw_record_observations")
+        denied(ingest, "DROP TABLE datasus_ingestion_runs")
+        denied(ingest, "DELETE FROM datasus_purge_audit")
 
 
 def test_migrator_login_is_scoped_to_migration_jobs_and_owns_schema_objects(profiles):
@@ -180,3 +181,25 @@ def test_connect_resolves_each_profile_to_its_login_and_only_migrator_is_superus
             assert connection.execute("SELECT current_user AS u").fetchone()["u"] == logins[profile]
             is_superuser = connection.execute("SELECT rolsuper FROM pg_roles WHERE rolname=current_user").fetchone()["rolsuper"]
             assert is_superuser is (profile == "migrator")
+
+
+def test_phase2_tables_with_rows_are_kept(profiles, tmp_path):
+    # SW-05: migration 020 only removes the phase-2 tables when all are empty.
+    import shutil
+    from sus_explorer.data.persistence.migrate import MIGRATIONS
+
+    superuser, _, schema, _ = profiles
+    earlier = tmp_path / "until_019"
+    earlier.mkdir()
+    for path in sorted(MIGRATIONS.glob("0[01][0-9]_*.sql")):
+        shutil.copy(path, earlier / path.name)
+    migrate(superuser, earlier, schema=schema)
+    superuser.execute(sql.SQL("""INSERT INTO {}.acquisition_jobs (id, request_key, source, partitions)
+                         VALUES (%s, %s, 'opendatasus_csv', '["ano=2026/mes=05/uf=RS"]')""").format(
+                          sql.Identifier(schema)), (uuid4(), "a" * 64))
+    superuser.commit()
+    assert migrate(superuser, schema=schema) == ["020_remove_phase2_tables.sql"]
+    superuser.commit()
+    kept = {row["tablename"] for row in superuser.execute(
+        "SELECT tablename FROM pg_tables WHERE schemaname = %s", (schema,)).fetchall()}
+    assert {"acquisition_jobs", "datasus_raw_records", "immunization_records"} <= kept

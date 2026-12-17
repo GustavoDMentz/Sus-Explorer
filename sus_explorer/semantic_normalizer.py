@@ -2,14 +2,14 @@
 from __future__ import annotations
 
 import re
-import unicodedata
 
 from .schemas import QueryPlan
+from .lexicon import fold
+from .planner_coverage import GROUP_DIMENSIONS, requested_grouping
 
 
 def _text(question: str) -> str:
-    folded = unicodedata.normalize("NFKD", question.casefold())
-    return "".join(char for char in folded if not unicodedata.combining(char))
+    return fold(question)
 
 
 def normalize_plan(question: str, plan: QueryPlan) -> QueryPlan:
@@ -19,15 +19,12 @@ def normalize_plan(question: str, plan: QueryPlan) -> QueryPlan:
     does not turn a complete request into an unnecessary question to the user.
     """
     text = _text(question)
-    dimensions = (
-        (r"\b(?:vacinas?|imunobiologicos?)\s+mais\s+aplicad", "vaccine"),
-        (r"\b(?:municipios?|cidades?)\s+(?:com\s+)?(?:maior|mais)", "municipality"),
-        (r"\b(?:por|distribuicao\s+por)\s+faixa\s+etaria", "age"),
-        (r"\b(?:por|distribuicao\s+por)\s+sexo", "sex"),
-    )
-    group_by = next((dimension for pattern, dimension in dimensions if re.search(pattern, text)), None)
-    if group_by is None:
+    # Same detection as the coverage check, so the repair and the check cannot disagree.
+    group_by = requested_grouping(question)
+    if group_by is None or plan.operation not in (None, "count", "group"):
         return plan
+    if plan.operation == "group" and plan.group_by in GROUP_DIMENSIONS:
+        return plan  # a valid choice of the model is kept; the coverage check judges it
     payload = plan.model_dump()
     payload.update(operation="group", group_by=group_by)
     ranking = re.search(r"\b(?:top|primeir[ao]s?|cinco|dez|\d+)\b", text)

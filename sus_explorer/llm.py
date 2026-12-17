@@ -6,6 +6,7 @@ import re
 
 
 from .ollama import OllamaClient
+from .lexicon import MONTH_PATTERN, fold
 from .schemas import QueryPlan
 from .planner_coverage import fill_explicit_slots, require_covered_plan
 from .geography import resolve_plan_geography
@@ -158,7 +159,7 @@ def planner_output_schema() -> dict:
     schema = inline(original)
     # Closed vocabularies: the decoder can only emit a valid state code or a
     # grouping the executor implements ("Paraná" would be refused as a whole plan).
-    from .duckdb_executor import GROUP
+    from .schemas import GROUP_BY_VALUES as GROUP
     from .schemas import VALID_UFS
     for name, values in (("uf", sorted(VALID_UFS)), ("group_by", sorted(GROUP))):
         for option in schema["properties"][name]["anyOf"]:
@@ -175,8 +176,7 @@ def planner_output_schema() -> dict:
 
 
 _MONTH_OR_SUBYEAR = re.compile(
-    r"\b(janeiro|fevereiro|março|marco|abril|maio|junho|julho|agosto|setembro|"
-    r"outubro|novembro|dezembro|mês|mes|meses|trimestre|semestre|dia|dias)\b|"
+    r"\b(" + MONTH_PATTERN[3:-1] + r"|mês|mes|meses|trimestre|semestre|dia|dias)\b|"
     r"\b\d{1,2}[/.-]\d{1,2}[/.-]\d{4}\b|\b\d{4}[-/]\d{1,2}\b", re.IGNORECASE)
 _YEAR_RANGE = re.compile(
     r"\b(?:de\s+)?(20\d{2}|2100)\s+(?:a|até)\s+(20\d{2}|2100)\b|"
@@ -221,11 +221,8 @@ _KNOWN_CAPITAL_UF = {"porto alegre": "RS", "belo horizonte": "MG",
 
 def guard_explicit_geography(question: str, plan: QueryPlan) -> QueryPlan:
     """Request clarification for an explicit city/UF contradiction."""
-    import unicodedata
-
     def normalize(value):
-        return "".join(c for c in unicodedata.normalize("NFKD", value.casefold())
-                       if not unicodedata.combining(c)).strip()
+        return fold(value).strip()
 
     city = normalize(plan.municipality_name or "")
     known_uf = _KNOWN_CAPITAL_UF.get(city)

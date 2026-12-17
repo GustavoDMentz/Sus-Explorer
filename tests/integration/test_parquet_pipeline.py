@@ -16,6 +16,7 @@ from sus_explorer.data.persistence.migrate import migrate
 from sus_explorer.data.parquet_store import published_path
 from sus_explorer.duckdb_executor import DuckDBQueryExecutor
 from sus_explorer.schemas import QueryPlan
+from sus_explorer.disclosure import perturb
 
 
 pytestmark = pytest.mark.skipif(os.getenv("SUS_EXPLORER_TEST_DB") != "1",
@@ -27,9 +28,9 @@ def test_one_pass_publish_reuse_and_failed_replacement(tmp_path, monkeypatch, wo
     schema = "parquet_test_" + uuid4().hex
     monkeypatch.setenv("PARQUET_DATA_DIR", str(tmp_path / "parquet"))
     monkeypatch.setenv("ETL_TRANSFORM_WORKERS", str(workers))
-    # Neutral cell keys (80: sums 80 and 160 give zero noise) so counts stay exact here;
-    # the perturbation itself is covered by tests/unit/test_disclosure_attacks.py.
-    monkeypatch.setattr("sus_explorer.data.parquet_store.secrets.randbelow", lambda _n: 80)
+    # Cell keys are a keyed hash of each record (SW-20), so the displayed value is
+    # computed below from the keys actually stored; perturbation details are covered
+    # by tests/unit/test_disclosure_contract.py.
     monkeypatch.setenv("DUCKDB_TEMP_DIRECTORY", str(tmp_path / "duckdb-tmp"))
     (tmp_path / "duckdb-tmp").mkdir()
     source = tmp_path / "official.csv"
@@ -58,9 +59,17 @@ def test_one_pass_publish_reuse_and_failed_replacement(tmp_path, monkeypatch, wo
             monkeypatch.setattr("sus_explorer.duckdb_executor.connect_reader", lambda: nullcontext(db))
             executor = DuckDBQueryExecutor()
             executor.min_cell_count = 1
-            assert executor.execute(QueryPlan(operation="count", year=2026, month=5, uf="AC")).data["doses"] == 1
+            def shown(*ufs):
+                files = [str(p) for uf in ufs for p in (tmp_path / "parquet" / f"ano=2026/mes=05/uf={uf}").glob("*.parquet")]
+                with duckdb.connect(":memory:") as analytics:
+                    count, keys = analytics.execute("SELECT count(*), sum(cell_key) FROM read_parquet(?)",
+                                                    [files]).fetchone()
+                return perturb(count, keys, 1)
+
+            assert executor.execute(QueryPlan(operation="count", year=2026, month=5, uf="AC")).data["doses"] == shown("AC")
             national = executor.execute(QueryPlan(operation="count", year=2026, month=5))
-            assert national.data["doses"] == 2
+            assert national.data["doses"] == shown("AC", "AL")
+            assert abs(national.data["doses"] - 2) <= 2
             assert len(national.provenance["missing_partitions"]) == 25
             repeated = ingest_parquet_many(source, year=2026, month=5, ufs=["AC", "AL"],
                                            resource_id="official-test", connection=db,

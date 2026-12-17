@@ -2,15 +2,7 @@
 import re
 from decimal import Decimal
 
-MONTHS = ('janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho',
-          'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro')
-UF_NAMES = dict(zip(
-    'AC AL AP AM BA CE DF ES GO MA MT MS MG PA PB PR PE PI RJ RN RS RO RR SC SP SE TO'.split(),
-    ('Acre', 'Alagoas', 'Amapá', 'Amazonas', 'Bahia', 'Ceará', 'Distrito Federal',
-     'Espírito Santo', 'Goiás', 'Maranhão', 'Mato Grosso', 'Mato Grosso do Sul',
-     'Minas Gerais', 'Pará', 'Paraíba', 'Paraná', 'Pernambuco', 'Piauí',
-     'Rio de Janeiro', 'Rio Grande do Norte', 'Rio Grande do Sul', 'Rondônia',
-     'Roraima', 'Santa Catarina', 'São Paulo', 'Sergipe', 'Tocantins')))
+from .lexicon import MONTH_NAMES as MONTHS, UF_NAMES
 
 
 def number(value, decimals=None):
@@ -27,12 +19,31 @@ def number(value, decimals=None):
     return sign + grouped + (',' + fraction if dot else '')
 
 
+def _field(plan, name):
+    return plan.get(name) if isinstance(plan, dict) else getattr(plan, name, None)
+
+
 def period(plan):
-    year = plan.get('year') if isinstance(plan, dict) else plan.year
-    month = plan.get('month') if isinstance(plan, dict) else plan.month
+    """The period actually calculated, interval first, so the answer never hides it."""
+    bounds = [_field(plan, name) for name in ('start_year', 'start_month', 'end_year', 'end_month')]
+    if all(value is not None for value in bounds):
+        start_year, start_month, end_year, end_month = bounds
+        if (start_year, start_month) == (end_year, end_month):
+            return f'{MONTHS[start_month - 1]} de {start_year}'
+        if start_year == end_year:
+            return f'{MONTHS[start_month - 1]} a {MONTHS[end_month - 1]} de {end_year}'
+        return f'{MONTHS[start_month - 1]} de {start_year} a {MONTHS[end_month - 1]} de {end_year}'
+    year, month = _field(plan, 'year'), _field(plan, 'month')
     if year is None:
         return None
     return f'{MONTHS[month - 1]} de {year}' if month else str(year)
+
+
+def when_prefix(plan):
+    text = period(plan)
+    if not text:
+        return ''
+    return f'De {text}, ' if ' a ' in text else f'Em {text}, '
 
 
 def location(plan):
@@ -71,7 +82,7 @@ def scope_sentence(plan, provenance=None) -> str:
 def count_answer(plan, data, provenance=None):
     value = ((data.get('count_display') or 'contagem suprimida') if data.get('suppressed')
              else number(data.get('doses')))
-    when = f'Em {period(plan)}, ' if period(plan) else ''
+    when = when_prefix(plan)
     return (f'{when}{location(plan)} contabilizou **{value} registros de vacinação**.\n\n'
             + scope_sentence(plan, provenance))
 
@@ -86,6 +97,6 @@ def group_answer(plan, data, provenance=None):
     # The label comes from the source file: it is data, never markup.
     label = re.sub(r'([\\`*_\[\]<>])', r'\\\1', str(label))
     value = (first.get('count_display') or 'contagem suprimida') if first.get('count') is None else number(first['count'])
-    when = f'Em {period(plan)}, ' if period(plan) else ''
+    when = when_prefix(plan)
     return (f'{when}considerando {location(plan)}, o grupo com mais registros de vacinação foi **{label}: {value}**.\n\n'
             + scope_sentence(plan, provenance))

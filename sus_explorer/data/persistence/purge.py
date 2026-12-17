@@ -118,7 +118,15 @@ def _count(connection, query, values=()):
     return connection.execute(query, values).fetchone()["n"]
 
 
+def _legacy_tables(connection) -> bool:
+    """Phase-2 tables (ADR-0001) exist only where migration 020 kept them because they held rows."""
+    return connection.execute("SELECT to_regclass('datasus_raw_records') IS NOT NULL AS present"
+                              ).fetchone()["present"]
+
+
 def _partition_counts(connection, partition):
+    if not _legacy_tables(connection):
+        return {}
     return {
         "raw_records": _count(connection, f"SELECT count(*) AS n FROM ({_RAW_OF_PARTITION}) x", (partition,)),
         "revisions": _count(connection, f"""SELECT count(*) AS n FROM datasus_raw_record_revisions
@@ -131,6 +139,8 @@ def _partition_counts(connection, partition):
 
 
 def _revision_counts(connection, days):
+    if not _legacy_tables(connection):
+        return {"revisions": 0}
     return {"revisions": _count(connection, """SELECT count(*) AS n FROM datasus_raw_record_revisions
             WHERE superseded_at < clock_timestamp() - make_interval(days => %s)""", (days,))}
 
@@ -177,19 +187,22 @@ def purge(connection, *, scope: str, reason: str, partition: str | None = None,
         try:
             with connection.transaction():
                 connection.execute("SET LOCAL lock_timeout = '10s'")
-                connection.execute("ALTER TABLE datasus_raw_record_revisions DISABLE TRIGGER raw_revisions_immutable")
-                connection.execute("ALTER TABLE datasus_raw_record_observations DISABLE TRIGGER raw_observations_immutable")
-                if scope == "partition":
+                legacy = _legacy_tables(connection)
+                if legacy:
+                    connection.execute("ALTER TABLE datasus_raw_record_revisions DISABLE TRIGGER raw_revisions_immutable")
+                    connection.execute("ALTER TABLE datasus_raw_record_observations DISABLE TRIGGER raw_observations_immutable")
+                if scope == "partition" and legacy:
                     ids = f"SELECT id FROM ({_RAW_OF_PARTITION}) x"
                     connection.execute(f"DELETE FROM datasus_raw_record_observations WHERE raw_record_id IN ({ids})", (partition,))
                     connection.execute(f"DELETE FROM datasus_raw_record_revisions WHERE raw_record_id IN ({ids})", (partition,))
                     connection.execute(f"DELETE FROM immunization_records WHERE source_record_id IN ({ids})", (partition,))
                     connection.execute(f"DELETE FROM datasus_raw_records WHERE id IN ({ids})", (partition,))
-                elif scope == "old_revisions":
+                elif scope == "old_revisions" and legacy:
                     connection.execute("""DELETE FROM datasus_raw_record_revisions
                         WHERE superseded_at < clock_timestamp() - make_interval(days => %s)""", (older_than_days,))
-                connection.execute("ALTER TABLE datasus_raw_record_revisions ENABLE TRIGGER raw_revisions_immutable")
-                connection.execute("ALTER TABLE datasus_raw_record_observations ENABLE TRIGGER raw_observations_immutable")
+                if legacy:
+                    connection.execute("ALTER TABLE datasus_raw_record_revisions ENABLE TRIGGER raw_revisions_immutable")
+                    connection.execute("ALTER TABLE datasus_raw_record_observations ENABLE TRIGGER raw_observations_immutable")
                 _audit(connection, scope, partition, older_than_days, False, reason, counts)
         except Exception as exc:
             connection.rollback()

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-import unicodedata
+from .lexicon import fold
 
 
 _UNSUPPORTED = (
@@ -10,7 +10,12 @@ _UNSUPPORTED = (
      "produção ou procedimentos ambulatoriais"),
     (re.compile(r"\b(?:valor(?:es)?\s+financeir|faturamento|custo(?:s)?\s+hospitalar)"),
      "valores financeiros"),
-    (re.compile(r"\b(?:pacientes?\s+unic|pessoas?\s+vacinad)"),
+    # The data counts doses, not people (SW-24): "pessoas foram vacinadas",
+    # "quantos vacinados", "indivíduos que tomaram a vacina" ask for people.
+    (re.compile(r"\b(?:pacientes?\s+unic|(?:pessoas?|individuos?|cidadaos?)\s+"
+                r"(?:que\s+)?(?:ja\s+)?(?:foram\s+|estao\s+|se\s+)?"
+                r"(?:vacinad|imunizad|tomaram|receberam|vacinaram)|"
+                r"quant[oa]s\s+(?:foram\s+)?(?:vacinad|imunizad)[oa]s\b)"),
      "pessoas ou pacientes únicos"),
     (re.compile(r"\b(?:numero|quantidade|total)\s+de\s+atendimentos?\b"),
      "quantidade de atendimentos"),
@@ -29,10 +34,7 @@ _UNSUPPORTED = (
 
 
 def unsupported_scope(question: str) -> str | None:
-    normalized = "".join(
-        char for char in unicodedata.normalize("NFKD", question.casefold())
-        if not unicodedata.combining(char)
-    )
+    normalized = fold(question)
     for pattern, label in _UNSUPPORTED:
         if pattern.search(normalized):
             return label
