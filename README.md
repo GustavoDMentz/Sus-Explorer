@@ -14,6 +14,8 @@ O PET Explorer consulta registros agregados de vacinação do SI-PNI a partir de
 
 Python 3.12, Streamlit, DuckDB, PyArrow/Parquet, PostgreSQL 17 com pgvector e Ollama. `app.py` chama `SUSExplorer`, que valida o `QueryPlan` e encaminha operações analíticas ao `DuckDBQueryExecutor`. O PostgreSQL guarda execuções de ingestão, histórico opcional, versões analíticas e índice RAG. O importador lê CSV diretamente do disco; a consulta lê apenas partições Parquet publicadas e reconciliadas.
 
+As decisões de arquitetura, com a evidência e o que cada uma custou, estão em [docs/adr](docs/adr/README.md). Mudanças estruturais novas trazem um ADR no próprio PR.
+
 ## Estrutura do projeto
 
 | Caminho | Responsabilidade |
