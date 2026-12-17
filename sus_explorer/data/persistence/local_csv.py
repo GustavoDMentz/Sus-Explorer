@@ -29,6 +29,8 @@ def import_local_csv(*, catalog: Path, year: int, month: int, ufs: list[str],
                      importer=ingest_parquet_many) -> dict[str, dict]:
     if not 2020 <= year <= 2100 or not 1 <= month <= 12:
         raise ValueError("Competência inválida")
+    if [uf.casefold() for uf in ufs] in (["todas"], ["all"]):
+        ufs = sorted(UFS)
     selected = sorted(set(ufs))
     if not selected or len(selected) != len(ufs) or any(uf not in UFS for uf in selected):
         raise ValueError("Lista de UFs inválida")
@@ -63,7 +65,8 @@ def main(argv=None) -> int:
                         help="Catálogo oficial que contém a competência solicitada")
     parser.add_argument("--year", type=int, required=True)
     parser.add_argument("--month", type=int, required=True)
-    parser.add_argument("--ufs", nargs="+", required=True)
+    parser.add_argument("--ufs", nargs="+", required=True,
+                        help='Siglas das UFs, ou "todas" para as 27')
     parser.add_argument("--file", type=Path, help="CSV local; padrão: RAW_DATA_DIR/vaccination/AAAA/MM/AAAA-MM.csv")
     parser.add_argument("--force", action="store_true", help="Reprocessar mesmo SHA-256 após revisão explícita")
     parser.add_argument("--source-zip", type=Path,

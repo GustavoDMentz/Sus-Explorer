@@ -67,6 +67,16 @@ python -m sus_explorer.data.remote.opendatasus_catalog --years 2026 --manifest d
 
 Revise o resultado antes de usar `--write`. A consulta à fonte oficial é de metadados; a ingestão não faz download.
 
+## Aquisição assistida
+
+Um comando baixa o arquivo oficial do mês, confere e importa as 27 UFs:
+
+```bash
+scripts/acquire_month.sh 2026 11
+```
+
+O serviço `acquire` (só internet, sem banco) baixa o ZIP da URL do catálogo para `data/raw/vaccination/AAAA/MM/`, retoma um download interrompido, recusa o arquivo se tamanho ou ETag diferirem do catálogo e extrai o CSV. Em seguida o `ingest-csv` (só banco) confere que o CSV é o conteúdo do ZIP e publica as partições com origem "metadados oficiais". O CSV extraído é apagado ao final (`--keep-csv` o mantém); o ZIP fica para reimportações. Antes de baixar e de extrair, o espaço livre é conferido. Rodar de novo é seguro. Um mês novo exige o catálogo atualizado (ver Fontes de dados) e uma nova imagem (`docker compose build`). No Windows, rode o script no WSL ou no Git Bash.
+
 ## Ingestão manual de CSV
 
 Para novembro de 2026, coloque o CSV em `data/raw/vaccination/2026/11/2026-11.csv`. Não é preciso baixar ou descompactar nada pelo aplicativo. Após iniciar a stack, importe as UFs desejadas:

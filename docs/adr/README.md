@@ -23,8 +23,9 @@ Use [0000-modelo.md](0000-modelo.md).
 |---|---|---|
 | [0001](0001-postgresql-analitico.md) | PostgreSQL + pgvector como base analítica | substituída por 0002 |
 | [0002](0002-parquet-duckdb.md) | Parquet local por ano/mês/UF consultado com DuckDB | aceita |
-| [0003](0003-aquisicao-manual.md) | Remoção da aquisição automática dos dados oficiais | aceita |
+| [0003](0003-aquisicao-manual.md) | Remoção da aquisição automática dos dados oficiais | revista por 0006 |
 | [0004](0004-modelo-nao-escreve-resposta.md) | O modelo não escreve texto exibido ao usuário | aceita |
 | [0005](0005-consulta-sem-modelo.md) | Consulta por filtros sem modelo de linguagem | aceita |
+| [0006](0006-aquisicao-assistida.md) | Aquisição assistida de uma competência, em serviço isolado | aceita |
 
 As ADRs 0001 a 0003 foram escritas depois do fato, a partir do histórico do Git e dos PRs; onde o registro não diz o motivo, isso está escrito.

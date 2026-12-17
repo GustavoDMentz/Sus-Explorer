@@ -1,6 +1,6 @@
 # ADR-0003: Remoção da aquisição automática dos dados oficiais
 
-- **Estado:** aceita
+- **Estado:** revista por [ADR-0006](0006-aquisicao-assistida.md) (download assistido restaurado)
 - **Data:** 2026-12-10 (escrita depois do fato, em 2026-12-17)
 - **PR:** #103
 
