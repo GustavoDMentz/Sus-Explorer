@@ -10,7 +10,12 @@ _UNSUPPORTED = (
      "produção ou procedimentos ambulatoriais"),
     (re.compile(r"\b(?:valor(?:es)?\s+financeir|faturamento|custo(?:s)?\s+hospitalar)"),
      "valores financeiros"),
-    (re.compile(r"\b(?:pacientes?\s+unic|pessoas?\s+vacinad)"),
+    # The data counts doses, not people (SW-24): "pessoas foram vacinadas",
+    # "quantos vacinados", "indivíduos que tomaram a vacina" ask for people.
+    (re.compile(r"\b(?:pacientes?\s+unic|(?:pessoas?|individuos?|cidadaos?)\s+"
+                r"(?:que\s+)?(?:ja\s+)?(?:foram\s+|estao\s+|se\s+)?"
+                r"(?:vacinad|imunizad|tomaram|receberam|vacinaram)|"
+                r"quant[oa]s\s+(?:foram\s+)?(?:vacinad|imunizad)[oa]s\b)"),
      "pessoas ou pacientes únicos"),
     (re.compile(r"\b(?:numero|quantidade|total)\s+de\s+atendimentos?\b"),
      "quantidade de atendimentos"),
