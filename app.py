@@ -444,6 +444,7 @@ if active_section == 'Disponibilidade':
                     'Registros locais': str(row['Registros locais']) if row['Registros locais'] is not None else '—',
                     'Última atualização': display_datetime(row['Última atualização']),
                     'Tamanho do recurso': display_bytes(row['Tamanho do recurso']),
+                    'Revisão da fonte': (row.get('Revisão da fonte') or '—') if catalog['remote_checked'] else 'Não consultada',
                 })
             st.dataframe(pd.DataFrame(visible_rows), hide_index=True, width='stretch')
             if catalog['remote_checked']:

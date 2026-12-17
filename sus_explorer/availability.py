@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import time
 import re
 import logging
@@ -68,6 +69,8 @@ def published_partitions(*, connect_db, labels: list[str] | None = None) -> dict
                             "source_sha256": metadata.get("source_sha256"),
                             "parquet_sha256": metadata.get("parquet_sha256"),
                             "source_origin": metadata.get("source_origin") or "operator_declared",
+                            "source_etag": (metadata.get("source_verification") or {}).get("etag"),
+                            "source_content_length": (metadata.get("source_verification") or {}).get("content_length"),
                             "signature": stat_signature(path)}
     logger.info("parquet_publications_recognized count=%s competences=%s",
                 len(published), len({(p["year"], p["month"]) for p in published.values()}))
@@ -86,6 +89,34 @@ def official_status(entry: dict | None, *, catalogue_ok: bool) -> tuple[str, dic
     if isinstance(status, int) and status in (404, 410):
         return "Recurso não localizado", entry
     return "Disponibilidade desconhecida", entry
+
+
+REVISION_UNCHANGED = "Igual ao arquivo importado"
+REVISION_CHANGED = "Revisado pela fonte depois da importação: reimporte"
+REVISION_NEWER = "Fonte atualizada depois da importação (arquivo não conferido)"
+REVISION_UNKNOWN = "Sem identidade oficial registrada na importação"
+
+
+def source_revision(publication: dict | None, entry: dict | None) -> str | None:
+    """Has the official file changed since this competence was imported? (SW-18)
+
+    The Ministry republishes old months. With the ETag and size recorded at import
+    (``--source-zip`` or ``acquire``) the answer is exact; otherwise only the dates
+    can be compared, and the answer says so.
+    """
+    if not publication or not entry:
+        return None
+    if publication.get("source_etag"):
+        same = (publication["source_etag"] == entry.get("etag")
+                and publication.get("source_content_length") == entry.get("content_length"))
+        return REVISION_UNCHANGED if same else REVISION_CHANGED
+    imported, updated = publication.get("finished_at"), entry.get("last_modified")
+    try:
+        if isinstance(imported, datetime) and updated and parsedate_to_datetime(updated) > imported:
+            return REVISION_NEWER
+    except (TypeError, ValueError):
+        pass
+    return REVISION_UNKNOWN
 
 
 def _reconciled_path(record: dict):
@@ -160,6 +191,7 @@ def inspect_availability(*, uf: str, year: int, connect_db, catalogue: Callable[
             "Última atualização": changed_at,
             "Tamanho do recurso": entry.get("content_length"),
             "Atualização da fonte": entry.get("last_modified") or entry.get("listed_last_modified"),
+            "Revisão da fonte": source_revision(publications.get(label), entry),
             "Endereço oficial": entry.get("url"),
             "Formato": "ZIP/CSV" if entry else None,
         })
