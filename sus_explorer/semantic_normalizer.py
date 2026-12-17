@@ -2,14 +2,13 @@
 from __future__ import annotations
 
 import re
-import unicodedata
 
 from .schemas import QueryPlan
+from .lexicon import fold
 
 
 def _text(question: str) -> str:
-    folded = unicodedata.normalize("NFKD", question.casefold())
-    return "".join(char for char in folded if not unicodedata.combining(char))
+    return fold(question)
 
 
 def normalize_plan(question: str, plan: QueryPlan) -> QueryPlan:

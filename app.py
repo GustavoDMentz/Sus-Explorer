@@ -143,8 +143,7 @@ def execute_yoy_comparison(payload):
 
 
 configure_local_ai()
-MONTH_NAMES = ('janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho',
-               'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro')
+from sus_explorer.lexicon import MONTH_NAMES
 try:
     publications = published_partitions(connect_db=connect_reader)
 except Exception:

@@ -17,20 +17,15 @@ becomes a clarification: a broader count is never executed in its place.
 from __future__ import annotations
 
 import re
-import unicodedata
 from functools import lru_cache
 
-from .deterministic_planner import UF_ALIASES
+from .lexicon import FOLDED_MONTH_PATTERN, MONTH_NUMBERS, UF_ALIASES, fold
 from .geography import municipalities, resolve_municipality
 from .schemas import VALID_UFS, QueryPlan
 
 
-_MONTHS = {
-    "janeiro": 1, "fevereiro": 2, "marco": 3, "abril": 4,
-    "maio": 5, "junho": 6, "julho": 7, "agosto": 8,
-    "setembro": 9, "outubro": 10, "novembro": 11, "dezembro": 12,
-}
-_MONTH_NAME = "|".join(_MONTHS)
+_MONTHS = MONTH_NUMBERS
+_MONTH_NAME = FOLDED_MONTH_PATTERN
 _TEXT_PERIOD = re.compile(rf"\b(?P<month>{_MONTH_NAME})\s+de\s+(?P<year>20\d{{2}})\b")
 _TEXT_RANGE = re.compile(
     rf"\b(?:de|entre)\s+(?P<start>{_MONTH_NAME})\s+(?:a|ate|e)\s+"
@@ -46,9 +41,7 @@ _QUARTER = re.compile(
 _YEAR = re.compile(r"\b(20\d{2})\b")
 
 
-def _normalize(value: str) -> str:
-    folded = unicodedata.normalize("NFKD", value.casefold())
-    return "".join(char for char in folded if not unicodedata.combining(char))
+_normalize = fold
 
 
 def _explicit_periods(question: str) -> set[tuple[int, int]]:

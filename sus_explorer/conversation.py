@@ -2,15 +2,13 @@
 from __future__ import annotations
 
 import re
-import unicodedata
 
 from .deterministic_planner import MONTHS, _explicit_uf
 from .schemas import QueryPlan
+from .lexicon import fold
 
 
-def _fold(value: str) -> str:
-    return "".join(c for c in unicodedata.normalize("NFKD", value.casefold())
-                   if not unicodedata.combining(c))
+_fold = fold
 
 
 def refine_plan(message: str, context: dict | None) -> QueryPlan | None:

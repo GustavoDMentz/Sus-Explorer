@@ -9,6 +9,7 @@ import traceback
 from uuid import uuid4
 
 from .llm import OllamaAnalyst
+from .lexicon import MONTH_PATTERN, fold
 from .rag import (KnowledgeStore, INSUFFICIENT_CONTEXT, answer_with_context,
                   select_context_hits, needs_document_context)
 from .document_catalog import documentary_domain, classify_intent
@@ -30,9 +31,7 @@ _DAILY_INTENT = re.compile(
     r"todos?\s+os?\s+dias|diári[ao]s?|hoje|ontem|anteontem)\b|"
     r"\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b|"
     r"\b\d{4}-\d{2}-\d{2}\b|"
-    r"\b\d{1,2}\s+de\s+"
-    r"(?:janeiro|fevereiro|março|marco|abril|maio|junho|julho|agosto|"
-    r"setembro|outubro|novembro|dezembro)\b",
+    r"\b\d{1,2}\s+de\s+" + MONTH_PATTERN + r"\b",
     re.IGNORECASE,
 )
 
@@ -426,8 +425,7 @@ class SUSExplorer:
 
     @staticmethod
     def _date_basis(question: str, plan: QueryPlan, refinement: bool) -> QueryPlan:
-        normalized = "".join(c for c in unicodedata.normalize("NFKD", question.casefold())
-                             if not unicodedata.combining(c))
+        normalized = fold(question)
         if re.search(r"\b(?:competencia|publicad[oa]s?|publicacao)\b", normalized):
             basis = "competence"
         elif re.search(r"\b(?:aplicad[ao]s?|aplicacao|data de vacinacao)\b", normalized):

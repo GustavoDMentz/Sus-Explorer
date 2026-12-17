@@ -4,14 +4,14 @@ import unicodedata
 from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .lexicon import UF_CODES
+
 
 Operation = Literal["count", "group", "timeseries", "latency", "temporal"]
 PlanStatus = Literal["ready", "needs_clarification"]
 ResultClassification = Literal["DIRECT", "DERIVED", "ENRICHED"]
 MAX_MONTHLY_INTERVAL_MONTHS = 36
-VALID_UFS = frozenset(
-    "AC AL AP AM BA CE DF ES GO MA MT MS MG PA PB PR PE PI RJ RN RS RO RR SC SP SE TO".split()
-)
+VALID_UFS = frozenset(UF_CODES)
 MAX_TEXT_FILTER_CHARS = 128
 DAILY_QUERY_UNSUPPORTED = (
     "Consultas diárias não são suportadas. Reformule a pergunta para um mês ou ano."

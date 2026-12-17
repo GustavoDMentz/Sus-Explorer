@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-import unicodedata
+from .lexicon import fold
 
 
 _UNSUPPORTED = (
@@ -29,10 +29,7 @@ _UNSUPPORTED = (
 
 
 def unsupported_scope(question: str) -> str | None:
-    normalized = "".join(
-        char for char in unicodedata.normalize("NFKD", question.casefold())
-        if not unicodedata.combining(char)
-    )
+    normalized = fold(question)
     for pattern, label in _UNSUPPORTED:
         if pattern.search(normalized):
             return label
