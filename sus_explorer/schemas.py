@@ -12,6 +12,9 @@ PlanStatus = Literal["ready", "needs_clarification"]
 ResultClassification = Literal["DIRECT", "DERIVED", "ENRICHED"]
 MAX_MONTHLY_INTERVAL_MONTHS = 36
 VALID_UFS = frozenset(UF_CODES)
+# Dimensions a plan may group by; duckdb_executor.GROUP maps each to SQL (SW-12).
+GROUP_BY_VALUES = frozenset({"uf", "municipality", "sex", "age", "dose", "facility",
+                             "system_origin", "race", "vaccine"})
 MAX_TEXT_FILTER_CHARS = 128
 DAILY_QUERY_UNSUPPORTED = (
     "Consultas diárias não são suportadas. Reformule a pergunta para um mês ou ano."

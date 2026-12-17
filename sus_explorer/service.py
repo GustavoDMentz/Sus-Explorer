@@ -14,7 +14,7 @@ from .lexicon import MONTH_PATTERN, fold
 from .rag import (KnowledgeStore, INSUFFICIENT_CONTEXT, answer_with_context,
                   select_context_hits)
 from .document_catalog import documentary_domain, classify_intent
-from .data_provider import DataProviderRouter
+from .duckdb_executor import DuckDBQueryExecutor
 from .query_history import record_query, safe_provenance, event, observe_result
 from .schemas import DAILY_QUERY_UNSUPPORTED
 from .scope import scope_message, unsupported_scope
@@ -184,7 +184,7 @@ class SUSExplorer:
     def __init__(self, *, ollama_model=None):
         self.llm = OllamaAnalyst(model=ollama_model)
         self.knowledge = KnowledgeStore(self.llm.client)
-        self.executor = DataProviderRouter()
+        self.executor = DuckDBQueryExecutor()
         self.pni = self.executor  # existing internal call sites use this attribute
         self.history_enabled = os.getenv("POSTGRES_HISTORY_ENABLED") == "1"
         self.version_history_enabled = os.getenv("ANALYTICAL_HISTORY_ENABLED") == "1"

@@ -39,3 +39,12 @@ def test_vocabulary_content():
     assert UF_ALIASES["gaucho"] == "RS"
     assert MONTH_NUMBERS["marco"] == 3 and MONTH_NAMES[2] == "março"
     assert fold("São Paulo em Março") == "sao paulo em marco"
+
+
+def test_group_dimensions_agree_between_contract_executor_and_question_reading():
+    # SW-12: the dimensions are domain vocabulary (schemas); the executor only maps them to SQL.
+    from sus_explorer.duckdb_executor import GROUP
+    from sus_explorer.planner_coverage import GROUP_DIMENSIONS
+    from sus_explorer.schemas import GROUP_BY_VALUES
+
+    assert set(GROUP) == set(GROUP_BY_VALUES) == set(GROUP_DIMENSIONS)

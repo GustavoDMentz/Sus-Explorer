@@ -14,9 +14,8 @@ from sus_explorer.rag import INSUFFICIENT_CONTEXT
 from sus_explorer.streamlit_views import origin_label, render_result, render_document_sources
 from sus_explorer.streamlit_ui import (install_app_shell, metric_card, query_loading, service_guidance,
                                       status_message)
-from sus_explorer.availability import inspect_availability, published_partitions, LOCAL_ACQUIRED
+from sus_explorer.availability import LOCAL_ACQUIRED, availability_report, local_publications
 from sus_explorer.data.csv_source import UFS
-from sus_explorer.data.persistence.database import connect_reader
 from sus_explorer.text_safety import strip_remote_images
 from sus_explorer.rate_limit import allow_query
 from sus_explorer.streamlit_auth import logout_button, require_access
@@ -148,7 +147,7 @@ def execute_yoy_comparison(payload):
 
 configure_local_ai()
 try:
-    publications = published_partitions(connect_db=connect_reader)
+    publications = local_publications()
 except Exception:
     publications = None
 latest_period = max(((item['year'], item['month']) for item in publications.values()), default=None) if publications is not None else None
@@ -413,8 +412,8 @@ if active_section == 'Disponibilidade':
     if check_local.button('Verificar disponibilidade local', key='catalog_check'):
         try:
             with st.spinner('Consultando a disponibilidade local…'):
-                st.session_state['catalog_result'] = inspect_availability(
-                    uf=catalog_uf, year=int(catalog_year), connect_db=connect_reader,
+                st.session_state['catalog_result'] = availability_report(
+                    uf=catalog_uf, year=int(catalog_year),
                     publications=publications)
         except Exception:
             st.session_state.pop('catalog_result', None)
@@ -426,8 +425,8 @@ if active_section == 'Disponibilidade':
             from sus_explorer.availability import refresh_official_catalogue
             with st.spinner('Consultando metadados publicados na fonte oficial…'):
                 manifest = refresh_official_catalogue(int(catalog_year))
-                st.session_state['catalog_result'] = inspect_availability(
-                    uf=catalog_uf, year=int(catalog_year), connect_db=connect_reader,
+                st.session_state['catalog_result'] = availability_report(
+                    uf=catalog_uf, year=int(catalog_year),
                     catalogue=lambda _years: manifest, publications=publications)
         except Exception:
             st.error('Não foi possível atualizar a fonte oficial agora. A disponibilidade local não foi alterada.')

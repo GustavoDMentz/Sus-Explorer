@@ -77,6 +77,18 @@ def published_partitions(*, connect_db, labels: list[str] | None = None) -> dict
     return published
 
 
+def local_publications() -> dict[str, dict]:
+    """Published partitions read with the application's reader profile."""
+    from .data.persistence.database import connect_reader
+    return published_partitions(connect_db=connect_reader)
+
+
+def availability_report(**kwargs) -> dict:
+    """inspect_availability with the application's reader profile."""
+    from .data.persistence.database import connect_reader
+    return inspect_availability(connect_db=connect_reader, **kwargs)
+
+
 def official_status(entry: dict | None, *, catalogue_ok: bool) -> tuple[str, dict]:
     """Convert official catalogue/HEAD observations without claiming coverage by UF."""
     if not catalogue_ok:

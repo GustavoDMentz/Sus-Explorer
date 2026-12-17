@@ -159,7 +159,7 @@ def planner_output_schema() -> dict:
     schema = inline(original)
     # Closed vocabularies: the decoder can only emit a valid state code or a
     # grouping the executor implements ("Paraná" would be refused as a whole plan).
-    from .duckdb_executor import GROUP
+    from .schemas import GROUP_BY_VALUES as GROUP
     from .schemas import VALID_UFS
     for name, values in (("uf", sorted(VALID_UFS)), ("group_by", sorted(GROUP))):
         for option in schema["properties"][name]["anyOf"]:
