@@ -12,7 +12,8 @@ from sus_explorer.schemas import QueryPlan
 from copy import deepcopy
 from sus_explorer.rag import INSUFFICIENT_CONTEXT
 from sus_explorer.streamlit_views import origin_label, render_result, render_document_sources
-from sus_explorer.streamlit_ui import install_app_shell, metric_card, query_loading, status_message
+from sus_explorer.streamlit_ui import (install_app_shell, metric_card, query_loading, service_guidance,
+                                      status_message)
 from sus_explorer.availability import inspect_availability, published_partitions, LOCAL_ACQUIRED
 from sus_explorer.data.csv_source import UFS
 from sus_explorer.data.persistence.database import connect_reader
@@ -280,7 +281,7 @@ if active_section == 'Explorar':
         if payload:
             state, state_label = status_message(payload)
             if state == 'service':
-                st.info(f'**{state_label}** Consulte o diagnóstico para o código técnico.')
+                st.info(f'**{state_label}** {service_guidance(payload)}')
             current_question = st.session_state.get('result_question', '')
             if current_question:
                 with st.chat_message('user', avatar=':material/person:'):

@@ -37,6 +37,20 @@ class StorageBudget:
             raise ValueError("Estimativas de armazenamento não podem ser negativas")
 
 
+MIN_FREE_GIB = 10.0
+
+
+def _cause(exc: Exception) -> str:
+    """Exception class and a sanitized, short message: enough to act on, no secrets."""
+    from .operational_logging import sanitize_text
+    message = sanitize_text(str(exc)).strip().splitlines()[0][:160] if str(exc).strip() else ""
+    return f"{type(exc).__name__}: {message}" if message else type(exc).__name__
+
+
+def _folder_gib(folder: Path) -> float:
+    return sum(path.stat().st_size for path in folder.rglob("*.parquet") if path.is_file()) / 1024 ** 3
+
+
 def run(storage: StorageBudget | None = None) -> int:
     storage = storage or StorageBudget()
     storage.validate()
@@ -49,7 +63,7 @@ def run(storage: StorageBudget | None = None) -> int:
 
     report("Python", sys.version_info >= (3, 12), sys.version.split()[0]
            + (" (recomendado: 3.12)" if sys.version_info[:2] != (3, 12) else ""))
-    for package in ("streamlit", "pydantic", "psycopg", "requests", "python-dotenv"):
+    for package in ("streamlit", "pydantic", "psycopg", "requests", "python-dotenv", "duckdb", "pyarrow"):
         try:
             report(f"Dependência {package}", True, importlib.metadata.version(package))
         except importlib.metadata.PackageNotFoundError:
@@ -59,7 +73,11 @@ def run(storage: StorageBudget | None = None) -> int:
     report("Configuração", env_path.exists(), ".env presente" if env_path.exists()
            else "crie .env a partir de .env.example e configure as senhas reais")
 
-    disk = shutil.disk_usage(Path.cwd())
+    parquet_dir = Path(os.getenv("PARQUET_DATA_DIR", "data/parquet"))
+    report("Pasta Parquet", parquet_dir.is_dir(),
+           f"{parquet_dir} ({_folder_gib(parquet_dir):.1f} GiB publicados)" if parquet_dir.is_dir()
+           else f"{parquet_dir} não existe; crie-a antes de importar")
+    disk = shutil.disk_usage(parquet_dir if parquet_dir.is_dir() else Path.cwd())
     free_gb = disk.free / (1024 ** 3)
     categories = (
         ("temporário de uma competência", storage.temporary_gib),
@@ -71,8 +89,14 @@ def run(storage: StorageBudget | None = None) -> int:
     detail = "; ".join(
         f"{name}={value:.1f} GiB" if value is not None else f"{name}=não informado"
         for name, value in categories)
-    report("Armazenamento", storage.complete and storage.total_gib <= free_gb,
-           f"{free_gb:.1f} GiB livres; soma conhecida={storage.total_gib:.1f} GiB ({detail})")
+    if any(value is not None for _, value in categories):
+        # Explicit budget, for planning a large import.
+        report("Armazenamento", storage.complete and storage.total_gib <= free_gb,
+               f"{free_gb:.1f} GiB livres; soma conhecida={storage.total_gib:.1f} GiB ({detail})")
+    else:
+        report("Armazenamento", free_gb >= MIN_FREE_GIB,
+               f"{free_gb:.1f} GiB livres (mínimo {MIN_FREE_GIB:.0f} GiB; um mês nacional usa até ~7 GiB de ZIP "
+               "mais o CSV extraído durante a importação)")
 
     try:
         from .data.persistence.database import connect_reader
@@ -85,8 +109,14 @@ def run(storage: StorageBudget | None = None) -> int:
         migrations = sorted(p.name for p in (Path(__file__).parent / "data/persistence/migrations").glob("[0-9][0-9][0-9]_*.sql"))
         pending = sorted(set(migrations) - versions)
         report("Migrations", not pending, "todas aplicadas" if not pending else "pendentes: " + ", ".join(pending))
+        from .availability import published_partitions
+        published = published_partitions(connect_db=connect_reader)
+        competences = {(item["year"], item["month"]) for item in published.values()}
+        report("Dados publicados", bool(published),
+               f"{len(published)} partições em {len(competences)} competências" if published
+               else "nenhuma partição; importe uma competência (scripts/acquire_month.sh)")
     except Exception as exc:
-        report("PostgreSQL", False, f"{type(exc).__name__}; confira variáveis e serviço")
+        report("PostgreSQL", False, f"{_cause(exc)}; confira variáveis e serviço")
         report("pgvector/migrations", False, "não verificável sem conexão PostgreSQL")
 
     try:
@@ -112,7 +142,7 @@ def run(storage: StorageBudget | None = None) -> int:
         else:
             report("Modelo de embedding", False, f"ausente: {embedding_model}")
     except Exception as exc:
-        report("Ollama", False, f"{type(exc).__name__}; confira endpoint e serviço")
+        report("Ollama", False, f"{_cause(exc)}; confira o serviço (a consulta por filtros funciona sem ele)")
         report("Modelos/dimensão", False, "não verificáveis sem Ollama")
     return 1 if failures else 0
 
